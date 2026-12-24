@@ -1,4 +1,4 @@
-// Mosaico v0.4.0 — organizador modular de janelas para Windows.
+// Mosaico v0.4.1 — organizador modular de janelas para Windows.
 // Espacos modulares (slots) que voce move e redimensiona arrastando as bordas.
 // Arraste para dentro: janelas de outros programas (soltando sobre o Mosaico),
 // arquivos, imagens, textos e links. Janelas encaixadas continuam sendo as
@@ -37,17 +37,41 @@ namespace Mosaico
         }
     }
 
+    internal sealed class DarkMenuColorTable : ProfessionalColorTable
+    {
+        public override Color MenuBorder { get { return Theme.Border; } }
+        public override Color ToolStripDropDownBackground { get { return Theme.SlotBg; } }
+        public override Color ImageMarginGradientBegin { get { return Theme.SlotBg; } }
+        public override Color ImageMarginGradientMiddle { get { return Theme.SlotBg; } }
+        public override Color ImageMarginGradientEnd { get { return Theme.SlotBg; } }
+        public override Color MenuItemSelected { get { return Theme.SlotHeader; } }
+        public override Color MenuItemSelectedGradientBegin { get { return Theme.SlotHeader; } }
+        public override Color MenuItemSelectedGradientEnd { get { return Theme.SlotHeader; } }
+        public override Color MenuItemBorder { get { return Theme.Border; } }
+        public override Color MenuItemPressedGradientBegin { get { return Theme.SlotHeader; } }
+        public override Color MenuItemPressedGradientEnd { get { return Theme.SlotHeader; } }
+        public override Color SeparatorDark { get { return Theme.Border; } }
+        public override Color SeparatorLight { get { return Theme.SlotBg; } }
+        public override Color CheckBackground { get { return Theme.SlotHeader; } }
+        public override Color CheckSelectedBackground { get { return Theme.SlotHeader; } }
+        public override Color CheckPressedBackground { get { return Theme.SlotHeader; } }
+    }
+
     internal static class Theme
     {
-        public static readonly Color Bg = Color.FromArgb(16, 20, 24);
-        public static readonly Color CanvasBg = Color.FromArgb(21, 26, 32);
-        public static readonly Color SlotBg = Color.FromArgb(28, 35, 44);
-        public static readonly Color SlotHeader = Color.FromArgb(34, 42, 53);
-        public static readonly Color Border = Color.FromArgb(46, 57, 71);
-        public static readonly Color Accent = Color.FromArgb(245, 181, 68);   // dourado
-        public static readonly Color Accent2 = Color.FromArgb(76, 194, 255);  // ciano
-        public static readonly Color Text = Color.FromArgb(232, 238, 245);
-        public static readonly Color Muted = Color.FromArgb(148, 163, 180);
+        public static readonly ToolStripRenderer MenuRenderer =
+            new ToolStripProfessionalRenderer(new DarkMenuColorTable());
+        // Paleta do Artur: #A7C4FC #ADB7C9 #6F7C96 #364563 #111D33
+        public static readonly Color Bg = Color.FromArgb(13, 23, 40);
+        public static readonly Color CanvasBg = Color.FromArgb(17, 29, 51);    // #111D33
+        public static readonly Color SlotBg = Color.FromArgb(24, 38, 64);
+        public static readonly Color SlotHeader = Color.FromArgb(54, 69, 99);  // #364563
+        public static readonly Color Border = Color.FromArgb(70, 88, 120);
+        public static readonly Color Accent = Color.FromArgb(167, 196, 252);   // #A7C4FC
+        public static readonly Color Accent2 = Color.FromArgb(173, 183, 201);  // #ADB7C9
+        public static readonly Color Mid = Color.FromArgb(111, 124, 150);      // #6F7C96
+        public static readonly Color Text = Color.FromArgb(234, 240, 254);
+        public static readonly Color Muted = Color.FromArgb(173, 183, 201);    // #ADB7C9
         public static readonly Font TitleFont = new Font("Segoe UI Semibold", 9f);
         public static readonly Font BodyFont = new Font("Segoe UI", 9.5f);
         public static readonly Font SmallFont = new Font("Segoe UI", 8.5f);
@@ -68,7 +92,7 @@ namespace Mosaico
 
     internal static class AppInfo
     {
-        public const string Version = "0.4.0";
+        public const string Version = "0.4.1";
         public const string Repo = "artuSants/projeto-mosaico";
     }
 
@@ -498,15 +522,17 @@ namespace Mosaico
                 if ((resizeDir & 8) != 0) b.Height = Math.Max(MinH, Snap(b.Height + dy));
                 if ((resizeDir & 1) != 0)
                 {
+                    int right = b.Right;
                     int newX = Math.Max(0, Snap(b.X + dx));
-                    b.Width = Math.Max(MinW, b.Right - newX);
-                    b.X = b.Right - b.Width;
+                    b.Width = Math.Max(MinW, right - newX);
+                    b.X = right - b.Width;
                 }
                 if ((resizeDir & 4) != 0)
                 {
+                    int bottom = b.Bottom;
                     int newY = Math.Max(0, Snap(b.Y + dy));
-                    b.Height = Math.Max(MinH, b.Bottom - newY);
-                    b.Y = b.Bottom - b.Height;
+                    b.Height = Math.Max(MinH, bottom - newY);
+                    b.Y = bottom - b.Height;
                 }
             }
             if (dragMode == DragMode.Resize && LayoutResizeRequested != null
@@ -524,8 +550,13 @@ namespace Mosaico
                     foreach (Control sibling in Parent.Controls)
                         if (sibling != this && sibling.Bounds.IntersectsWith(dirty))
                             sibling.Invalidate();
+                    Parent.Update();
+                    foreach (Control sibling in Parent.Controls)
+                        if (sibling != this && sibling.Bounds.IntersectsWith(dirty))
+                            sibling.Update();
                 }
                 Invalidate();
+                Update();
                 if (Changed != null) Changed(this);
             }
         }
@@ -1072,7 +1103,7 @@ namespace Mosaico
             int oy = canvas.AutoScrollPosition.Y % 32;
             int startX = ox + Math.Max(0, (clip.Left - ox) / 32) * 32;
             int startY = oy + Math.Max(0, (clip.Top - oy) / 32) * 32;
-            using (SolidBrush dot = new SolidBrush(Color.FromArgb(34, 42, 53)))
+            using (SolidBrush dot = new SolidBrush(Theme.SlotHeader))
             {
                 for (int gx = startX; gx < clip.Right; gx += 32)
                     for (int gy = startY; gy < clip.Bottom; gy += 32)
@@ -1402,6 +1433,9 @@ namespace Mosaico
             menu.BackColor = Theme.SlotBg;
             menu.ForeColor = Theme.Text;
             menu.Font = Theme.BodyFont;
+            menu.Renderer = Theme.MenuRenderer;
+            menu.ShowImageMargin = false;
+            menu.ShowCheckMargin = false;
             List<KeyValuePair<IntPtr, string>> windows = ListOpenWindows();
             if (windows.Count == 0)
             {
@@ -1427,6 +1461,9 @@ namespace Mosaico
             menu.BackColor = Theme.SlotBg;
             menu.ForeColor = Theme.Text;
             menu.Font = Theme.BodyFont;
+            menu.Renderer = Theme.MenuRenderer;
+            menu.ShowImageMargin = false;
+            menu.ShowCheckMargin = false;
             ToolStripMenuItem free = new ToolStripMenuItem("Modo livre (sobrepor à vontade)");
             free.Click += delegate { SetFreeMode(); };
             menu.Items.Add(free);
@@ -1583,6 +1620,8 @@ namespace Mosaico
             ApplyGridInternal();
             canvas.Invalidate();
             foreach (SlotControl s in slots) s.Invalidate();
+            canvas.Update();
+            foreach (SlotControl s in slots) s.Update();
             return true;
         }
 
