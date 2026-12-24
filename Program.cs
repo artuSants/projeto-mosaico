@@ -1,4 +1,4 @@
-// Mosaico v0.3.0 — organizador modular de janelas para Windows.
+// Mosaico v0.4.0 — organizador modular de janelas para Windows.
 // Espacos modulares (slots) que voce move e redimensiona arrastando as bordas.
 // Arraste para dentro: janelas de outros programas (soltando sobre o Mosaico),
 // arquivos, imagens, textos e links. Janelas encaixadas continuam sendo as
@@ -68,7 +68,7 @@ namespace Mosaico
 
     internal static class AppInfo
     {
-        public const string Version = "0.3.0";
+        public const string Version = "0.4.0";
         public const string Repo = "artuSants/projeto-mosaico";
     }
 
@@ -202,6 +202,8 @@ namespace Mosaico
         public event Action<SlotControl> Picked;          // clicou/selecionou
         public event Action<SlotControl, IDataObject> DroppedData;
         public event Action<SlotControl, bool> DoubleClicked; // bool = foi no cabecalho
+        public delegate bool LayoutResizeHandler(SlotControl slot, Rectangle proposed, int dir);
+        public event LayoutResizeHandler LayoutResizeRequested;
 
         public SlotControl()
         {
@@ -507,6 +509,9 @@ namespace Mosaico
                     b.Y = b.Bottom - b.Height;
                 }
             }
+            if (dragMode == DragMode.Resize && LayoutResizeRequested != null
+                && LayoutResizeRequested(this, b, resizeDir))
+                return;
             if (b != Bounds)
             {
                 Rectangle old = Bounds;
@@ -516,6 +521,9 @@ namespace Mosaico
                     Rectangle dirty = Rectangle.Union(old, b);
                     dirty.Inflate(4, 4);
                     Parent.Invalidate(dirty);
+                    foreach (Control sibling in Parent.Controls)
+                        if (sibling != this && sibling.Bounds.IntersectsWith(dirty))
+                            sibling.Invalidate();
                 }
                 Invalidate();
                 if (Changed != null) Changed(this);
@@ -830,6 +838,12 @@ namespace Mosaico
         private bool toolbarExpanded = true;
         private bool menuOpen;
         private Button pinButton;
+        private Button modeButton;
+        private bool layoutMode;
+        private int layoutCols = 2;
+        private double[] colFractions;
+        private double[] rowFractions;
+        private bool loadingLayout;
         private readonly System.Windows.Forms.Timer toolbarTimer;
         private readonly Label status;
         private readonly Button captureButton;
@@ -910,7 +924,7 @@ namespace Mosaico
             {
                 UpdateChecker.Check(this, status, true, PrepareForUpdate);
             });
-            AddToolbarButton(toolbar, x, "", delegate
+            x = AddToolbarButton(toolbar, x, "", delegate
             {
                 menuPinned = !menuPinned;
                 RefreshPinButton();
@@ -921,6 +935,12 @@ namespace Mosaico
                 SaveLayout();
             }, out pinButton);
             RefreshPinButton();
+            AddToolbarButton(toolbar, x, "", delegate
+            {
+                if (layoutMode) SetFreeMode();
+                else ApplyGridLayout(layoutCols);
+            }, out modeButton);
+            RefreshModeButton();
             RefreshCaptureButton();
 
             // barra de status / dicas
@@ -991,7 +1011,11 @@ namespace Mosaico
             toolbarTimer.Start();
 
             Move += delegate { SyncAllDocked(); };
-            Resize += delegate { SyncAllDocked(); };
+            Resize += delegate
+            {
+                if (layoutMode) ApplyGridInternal();
+                else SyncAllDocked();
+            };
             Activated += delegate { RaiseDocked(); };
             FormClosing += delegate
             {
@@ -1002,7 +1026,7 @@ namespace Mosaico
             KeyDown += OnKeyDown;
             Shown += delegate
             {
-                if (firstRun) ApplyGridLayout(2);
+                if (firstRun) { layoutCols = 2; ApplyGridInternal(); }
                 SyncAllDocked();
                 // Ao abrir: verifica em segundo plano e so pergunta se houver versao nova.
                 UpdateChecker.Check(this, status, false, PrepareForUpdate);
@@ -1089,7 +1113,8 @@ namespace Mosaico
             toolbar.Height = expanded ? 30 : 4;
             toolbar.BackColor = expanded ? Theme.Bg : Theme.Accent;
             foreach (Control c in toolbar.Controls) c.Visible = expanded;
-            SyncAllDocked();
+            if (layoutMode) ApplyGridInternal();
+            else SyncAllDocked();
         }
 
         private void ToolbarAutoHideTick()
@@ -1146,7 +1171,27 @@ namespace Mosaico
             slot.Bounds = bounds;
             slot.Picked += delegate(SlotControl s) { SelectSlot(s); };
             slot.Changed += delegate(SlotControl s) { PositionDocked(s); UpdateScrollArea(); };
-            slot.DragEnded += delegate { SaveLayout(); };
+            slot.LayoutResizeRequested += HandleLayoutResize;
+            slot.DragEnded += delegate(SlotControl s)
+            {
+                if (layoutMode)
+                {
+                    Point center = new Point(s.Left + s.Width / 2, s.Top + s.Height / 2);
+                    foreach (SlotControl other in slots)
+                    {
+                        if (other != s && other.Bounds.Contains(center))
+                        {
+                            int i = slots.IndexOf(s);
+                            int j = slots.IndexOf(other);
+                            slots[i] = other;
+                            slots[j] = s;
+                            break;
+                        }
+                    }
+                    ApplyGridInternal();
+                }
+                SaveLayout();
+            };
             slot.CloseRequested += delegate(SlotControl s) { RemoveSlot(s); };
             slot.ActionRequested += delegate(SlotControl s) { SlotAction(s); };
             slot.DroppedData += delegate(SlotControl s, IDataObject data)
@@ -1162,6 +1207,7 @@ namespace Mosaico
             canvas.Controls.Add(slot);
             slot.BringToFront();
             SelectSlot(slot);
+            if (layoutMode && !loadingLayout) ApplyGridInternal();
             UpdateScrollArea();
             return slot;
         }
@@ -1183,6 +1229,7 @@ namespace Mosaico
             canvas.Controls.Remove(slot);
             if (selected == slot) selected = null;
             slot.Dispose();
+            if (layoutMode) ApplyGridInternal();
             UpdateScrollArea();
             SaveLayout();
         }
@@ -1380,6 +1427,10 @@ namespace Mosaico
             menu.BackColor = Theme.SlotBg;
             menu.ForeColor = Theme.Text;
             menu.Font = Theme.BodyFont;
+            ToolStripMenuItem free = new ToolStripMenuItem("Modo livre (sobrepor à vontade)");
+            free.Click += delegate { SetFreeMode(); };
+            menu.Items.Add(free);
+            menu.Items.Add(new ToolStripSeparator());
             AddLayoutItem(menu, "2 colunas", 2);
             AddLayoutItem(menu, "3 colunas", 3);
             AddLayoutItem(menu, "Grade 2 × 2", -2);
@@ -1389,6 +1440,8 @@ namespace Mosaico
             max.Click += delegate
             {
                 if (selected == null) { SetStatus("Selecione um espaço primeiro."); return; }
+                layoutMode = false;
+                RefreshModeButton();
                 selected.Bounds = new Rectangle(4, 4,
                     Math.Max(300, canvas.ClientSize.Width - 8),
                     Math.Max(200, canvas.ClientSize.Height - 8));
@@ -1409,26 +1462,141 @@ namespace Mosaico
             menu.Items.Add(item);
         }
 
+        private void RefreshModeButton()
+        {
+            if (modeButton == null) return;
+            modeButton.Text = layoutMode ? "▦ Modo: Layout" : "▦ Modo: Livre";
+            modeButton.ForeColor = layoutMode ? Theme.Accent : Theme.Muted;
+        }
+
+        private void SetFreeMode()
+        {
+            layoutMode = false;
+            RefreshModeButton();
+            SetStatus("Modo livre: os espaços podem se sobrepor à vontade.");
+            SaveLayout();
+        }
+
+        private static double[] EqualFractions(int count)
+        {
+            double[] f = new double[Math.Max(1, count)];
+            for (int i = 0; i < f.Length; i++) f[i] = 1.0 / f.Length;
+            return f;
+        }
+
+        private static double[] EnsureFractions(double[] current, int count)
+        {
+            if (current == null || current.Length != count) return EqualFractions(count);
+            double sum = 0;
+            foreach (double v in current) sum += v;
+            if (sum <= 0) return EqualFractions(count);
+            double[] f = new double[count];
+            for (int i = 0; i < count; i++) f[i] = current[i] / sum;
+            return f;
+        }
+
+        private int LayoutRows()
+        {
+            return Math.Max(1, (int)Math.Ceiling((double)Math.Max(1, slots.Count) / layoutCols));
+        }
+
+        // Aplica um preset e entra no modo layout: a partir dai, adicionar ou
+        // remover espacos e arrastar divisorias reajusta tudo sozinho.
         private void ApplyGridLayout(int cols)
         {
-            if (cols == -2) { while (slots.Count < 4) AddSlot(new Rectangle(16, 16, 420, 300)); cols = 2; }
+            if (cols == -2) { while (slots.Count < 4) AddSlot(new Rectangle(4, 4, 420, 300)); cols = 2; }
             if (slots.Count == 0) { SetStatus("Crie um espaço primeiro."); return; }
-            int rows = (int)Math.Ceiling((double)slots.Count / cols);
+            layoutMode = true;
+            layoutCols = cols;
+            colFractions = EqualFractions(cols);
+            rowFractions = EqualFractions(LayoutRows());
+            ApplyGridInternal();
+            RefreshModeButton();
+            SaveLayout();
+            SetStatus("Modo layout (" + cols + (cols == 1 ? " coluna" : " colunas")
+                + "): arraste a divisória entre os espaços e os dois lados se ajustam juntos.");
+        }
+
+        private void ApplyGridInternal()
+        {
+            if (slots.Count == 0 || canvas.ClientSize.Width < 100) return;
+            int cols = layoutCols;
+            int rows = LayoutRows();
+            colFractions = EnsureFractions(colFractions, cols);
+            rowFractions = EnsureFractions(rowFractions, rows);
             int gap = 4;
-            int w = (canvas.ClientSize.Width - gap * (cols + 1)) / cols;
-            int h = (canvas.ClientSize.Height - gap * (rows + 1)) / rows;
+            int availW = Math.Max(100, canvas.ClientSize.Width - gap * (cols + 1));
+            int availH = Math.Max(100, canvas.ClientSize.Height - gap * (rows + 1));
+            int[] widths = new int[cols];
+            int[] heights = new int[rows];
+            int usedW = 0, usedH = 0;
+            for (int c = 0; c < cols; c++)
+            {
+                widths[c] = c == cols - 1 ? availW - usedW : (int)Math.Round(availW * colFractions[c]);
+                usedW += widths[c];
+            }
+            for (int r = 0; r < rows; r++)
+            {
+                heights[r] = r == rows - 1 ? availH - usedH : (int)Math.Round(availH * rowFractions[r]);
+                usedH += heights[r];
+            }
             for (int i = 0; i < slots.Count; i++)
             {
                 int col = i % cols;
                 int row = i / cols;
-                slots[i].Bounds = new Rectangle(
-                    gap + col * (w + gap), gap + row * (h + gap),
-                    Math.Max(220, w), Math.Max(150, h));
+                int x = gap, y = gap;
+                for (int c = 0; c < col; c++) x += widths[c] + gap;
+                for (int r = 0; r < row; r++) y += heights[r] + gap;
+                slots[i].Bounds = new Rectangle(x, y,
+                    Math.Max(220, widths[col]), Math.Max(150, heights[row]));
                 PositionDocked(slots[i]);
             }
             UpdateScrollArea();
-            SaveLayout();
-            SetStatus("Layout aplicado.");
+        }
+
+        // Divisoria compartilhada: arrastar a borda entre dois espacos move
+        // os dois lados juntos, agarrando por qualquer um dos lados.
+        private bool HandleLayoutResize(SlotControl slot, Rectangle proposed, int dir)
+        {
+            if (!layoutMode) return false;
+            int index = slots.IndexOf(slot);
+            if (index < 0) return true;
+            int cols = layoutCols;
+            int rows = LayoutRows();
+            int col = index % cols;
+            int row = index / cols;
+            int gap = 4;
+            int availW = Math.Max(100, canvas.ClientSize.Width - gap * (cols + 1));
+            int availH = Math.Max(100, canvas.ClientSize.Height - gap * (rows + 1));
+            colFractions = EnsureFractions(colFractions, cols);
+            rowFractions = EnsureFractions(rowFractions, rows);
+
+            if ((dir & 2) != 0 && col < cols - 1)
+                AdjustDivider(colFractions, col, proposed.Right - slot.Right, availW, 220);
+            if ((dir & 1) != 0 && col > 0)
+                AdjustDivider(colFractions, col - 1, proposed.Left - slot.Left, availW, 220);
+            if ((dir & 8) != 0 && row < rows - 1)
+                AdjustDivider(rowFractions, row, proposed.Bottom - slot.Bottom, availH, 150);
+            if ((dir & 4) != 0 && row > 0)
+                AdjustDivider(rowFractions, row - 1, proposed.Top - slot.Top, availH, 150);
+
+            ApplyGridInternal();
+            canvas.Invalidate();
+            foreach (SlotControl s in slots) s.Invalidate();
+            return true;
+        }
+
+        private static void AdjustDivider(double[] fractions, int left, int deltaPx, int avail, int minPx)
+        {
+            if (deltaPx == 0 || left < 0 || left + 1 >= fractions.Length) return;
+            double delta = (double)deltaPx / avail;
+            double min = (double)minPx / avail;
+            double maxDelta = fractions[left + 1] - min;
+            double minDelta = min - fractions[left];
+            if (delta > maxDelta) delta = maxDelta;
+            if (delta < minDelta) delta = minDelta;
+            fractions[left] += delta;
+            fractions[left + 1] -= delta;
         }
 
         private SlotControl BestSlotFor(IntPtr hwnd)
@@ -1654,6 +1822,33 @@ namespace Mosaico
         }
 
         // ---------- persistencia ----------
+        private static string FractionsToText(double[] fractions)
+        {
+            if (fractions == null) return "";
+            string[] parts = new string[fractions.Length];
+            for (int i = 0; i < fractions.Length; i++)
+                parts[i] = fractions[i].ToString("0.0000",
+                    System.Globalization.CultureInfo.InvariantCulture);
+            return string.Join(",", parts);
+        }
+
+        private static double[] TextToFractions(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return null;
+            string[] parts = text.Split(',');
+            double[] f = new double[parts.Length];
+            for (int i = 0; i < parts.Length; i++)
+            {
+                double v;
+                if (!double.TryParse(parts[i],
+                    System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out v) || v <= 0)
+                    return null;
+                f[i] = v;
+            }
+            return f;
+        }
+
         private static string Esc(string s)
         {
             if (s == null) return "";
@@ -1685,7 +1880,9 @@ namespace Mosaico
                 sb.AppendLine("mosaico\t" + Version);
                 Rectangle b = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
                 sb.AppendLine("main\t" + b.X + "\t" + b.Y + "\t" + b.Width + "\t" + b.Height
-                    + "\t" + (captureOnDrop ? "1" : "0") + "\t" + (menuPinned ? "1" : "0"));
+                    + "\t" + (captureOnDrop ? "1" : "0") + "\t" + (menuPinned ? "1" : "0")
+                    + "\t" + (layoutMode ? "1" : "0") + "\t" + layoutCols
+                    + "\t" + FractionsToText(colFractions) + "\t" + FractionsToText(rowFractions));
                 foreach (SlotControl s in slots)
                 {
                     sb.AppendLine("slot\t" + s.Kind + "\t" + s.Left + "\t" + s.Top + "\t"
@@ -1724,10 +1921,21 @@ namespace Mosaico
                             menuPinned = parts[6] == "1";
                             RefreshPinButton();
                         }
+                        if (parts.Length >= 11)
+                        {
+                            layoutMode = parts[7] == "1";
+                            int cols;
+                            if (int.TryParse(parts[8], out cols) && cols >= 1 && cols <= 6)
+                                layoutCols = cols;
+                            colFractions = TextToFractions(parts[9]);
+                            rowFractions = TextToFractions(parts[10]);
+                            RefreshModeButton();
+                        }
                     }
                     else if (parts.Length >= 8 && parts[0] == "slot") slotLines.Add(parts);
                 }
                 if (slotLines.Count == 0) return false;
+                loadingLayout = true;
                 foreach (string[] p in slotLines)
                 {
                     int x, y, w, h;
@@ -1750,8 +1958,11 @@ namespace Mosaico
                     }
                     else slot.SetContent(kind, title, content);
                 }
+                loadingLayout = false;
+                if (layoutMode) ApplyGridInternal();
                 SelectSlot(slots.Count > 0 ? slots[0] : null);
-                SetStatus("Layout restaurado com " + slots.Count + " espaço(s).");
+                SetStatus("Layout restaurado com " + slots.Count + " espaço(s)"
+                    + (layoutMode ? " em modo layout." : "."));
                 return true;
             }
             catch { return false; }

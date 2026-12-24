@@ -26,7 +26,10 @@ arrastando as bordas.
   arrasta por qualquer parte dele.
 - Arraste o **cabeçalho** pra mover, arraste **qualquer borda ou canto** pra
   redimensionar (com encaixe em grade de 8px).
-- **Layouts** organiza tudo em 2/3 colunas, grade 2×2 ou empilhado.
+- **Layouts** organiza tudo em 2/3 colunas, grade 2×2 ou empilhado e ativa o
+  **Modo Layout**: espaços novos entram no ajuste automático e arrastar a
+  divisória entre dois espaços move os dois lados juntos. No **Modo Livre**
+  (botão na barra ou item no menu Layouts), os espaços se sobrepõem à vontade.
 - Duplo clique numa nota edita; duplo clique no cabeçalho renomeia;
   `Delete` apaga o espaço selecionado; `F2` renomeia;
   `F11` alterna tela cheia sem barras (sai com `Esc`).
