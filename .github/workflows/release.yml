@@ -4,8 +4,10 @@ name: Release
 # com o Mosaico.exe compilado — e de la que o app baixa as atualizacoes.
 on:
   push:
-    branches:
-      - main
+    branches: [main]
+    paths:
+      - Program.cs
+      - .github/workflows/release.yml
   workflow_dispatch:
 
 permissions:
@@ -16,43 +18,39 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
+  release:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Descobrir a versao no Program.cs
-        id: versao
+      - name: Compilar e publicar release
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          $conteudo = Get-Content Program.cs -Raw
-          if ($conteudo -match 'Version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"') {
-            $versao = $Matches[1]
-          } else {
-            throw "Nao achei a versao no Program.cs"
-          }
-          echo "versao=$versao" >> $env:GITHUB_OUTPUT
-          gh release view "v$versao" *> $null
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+
+          $match = Select-String -Path Program.cs -Pattern 'Version = "([0-9]+\.[0-9]+\.[0-9]+)"' | Select-Object -First 1
+          if (-not $match) { throw "Nao encontrei a versao no Program.cs." }
+          $version = $match.Matches[0].Groups[1].Value
+          $tag = "v$version"
+          Write-Host "Versao detectada: $tag"
+
+          gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null | Out-Null
           if ($LASTEXITCODE -eq 0) {
-            echo "existe=true" >> $env:GITHUB_OUTPUT
-            Write-Host "Release v$versao ja existe, nada a fazer."
-          } else {
-            echo "existe=false" >> $env:GITHUB_OUTPUT
+            Write-Host "Release $tag ja existe, nada a fazer."
+            exit 0
           }
-        env:
-          GH_TOKEN: ${{ github.token }}
 
-      - name: Compilar Mosaico.exe
-        if: steps.versao.outputs.existe == 'false'
-        shell: cmd
-        run: |
-          set "CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-          "%CSC%" /nologo /codepage:65001 /target:winexe /platform:anycpu /win32icon:app.ico /win32manifest:app.manifest /out:Mosaico.exe /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll Program.cs
+          $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          $cscArgs = @('/nologo','/codepage:65001','/target:winexe','/platform:anycpu','/out:Mosaico.exe','/reference:System.dll','/reference:System.Core.dll','/reference:System.Drawing.dll','/reference:System.Windows.Forms.dll')
+          if (Test-Path app.ico) { $cscArgs += '/win32icon:app.ico' }
+          if (Test-Path app.manifest) { $cscArgs += '/win32manifest:app.manifest' }
+          $cscArgs += 'Program.cs'
+          & $csc @cscArgs
+          if ($LASTEXITCODE -ne 0) { throw "A compilacao falhou." }
 
-      - name: Publicar release
-        if: steps.versao.outputs.existe == 'false'
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "v${{ steps.versao.outputs.versao }}" Mosaico.exe --title "Mosaico v${{ steps.versao.outputs.versao }}" --notes-file CHANGELOG.md
+          gh release create $tag Mosaico.exe --repo $env:GITHUB_REPOSITORY --title "Mosaico $tag" --notes-file CHANGELOG.md
+          if ($LASTEXITCODE -ne 0) { throw "Falha ao criar a release $tag." }
+          Write-Host "Release $tag publicada com Mosaico.exe."
