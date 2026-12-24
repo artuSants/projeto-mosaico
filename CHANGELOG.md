@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1 — 2026-12-24
+
+- Correção do rastro de borda ao arrastar/redimensionar um espaço: a área
+  antiga e a nova são repintadas a cada passo do arrasto e a grade do
+  canvas só pinta a região visível.
+
 ## 0.2.0 — 2026-12-24
 
 - Janelas encaixadas sem quebra: compensa a borda invisível do Windows

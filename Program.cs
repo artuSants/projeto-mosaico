@@ -1,4 +1,4 @@
-// Mosaico v0.2.0 — organizador modular de janelas para Windows.
+// Mosaico v0.2.1 — organizador modular de janelas para Windows.
 // Espacos modulares (slots) que voce move e redimensiona arrastando as bordas.
 // Arraste para dentro: janelas de outros programas (soltando sobre o Mosaico),
 // arquivos, imagens, textos e links. Janelas encaixadas continuam sendo as
@@ -68,7 +68,7 @@ namespace Mosaico
 
     internal static class AppInfo
     {
-        public const string Version = "0.2.0";
+        public const string Version = "0.2.1";
         public const string Repo = "artuSants/projeto-mosaico";
     }
 
@@ -499,7 +499,15 @@ namespace Mosaico
             }
             if (b != Bounds)
             {
+                Rectangle old = Bounds;
                 Bounds = b;
+                if (Parent != null)
+                {
+                    Rectangle dirty = Rectangle.Union(old, b);
+                    dirty.Inflate(4, 4);
+                    Parent.Invalidate(dirty);
+                }
+                Invalidate();
                 if (Changed != null) Changed(this);
             }
         }
@@ -1002,12 +1010,15 @@ namespace Mosaico
 
         private void PaintCanvasGrid(object sender, PaintEventArgs e)
         {
+            Rectangle clip = e.ClipRectangle;
             int ox = canvas.AutoScrollPosition.X % 32;
             int oy = canvas.AutoScrollPosition.Y % 32;
+            int startX = ox + Math.Max(0, (clip.Left - ox) / 32) * 32;
+            int startY = oy + Math.Max(0, (clip.Top - oy) / 32) * 32;
             using (SolidBrush dot = new SolidBrush(Color.FromArgb(34, 42, 53)))
             {
-                for (int gx = ox; gx < canvas.ClientSize.Width; gx += 32)
-                    for (int gy = oy; gy < canvas.ClientSize.Height; gy += 32)
+                for (int gx = startX; gx < clip.Right; gx += 32)
+                    for (int gy = startY; gy < clip.Bottom; gy += 32)
                         e.Graphics.FillRectangle(dot, gx, gy, 2, 2);
             }
         }
