@@ -1,0 +1,50 @@
+# ▦ Mosaico
+
+Organizador modular de janelas para Windows. Você monta um canvas com espaços
+modulares, arrasta qualquer coisa pra dentro deles e redimensiona cada espaço
+arrastando as bordas.
+
+![ícone](app.png)
+
+## O que dá pra arrastar pra dentro
+
+- **Janelas de outros programas** — arraste a janela (Chrome, Explorer, VS Code,
+  o que for) pra cima do Mosaico e solte: ela encaixa no espaço e acompanha
+  mover/redimensionar. Também dá pra encaixar pelo menu **Janelas abertas**.
+  Arrastar a janela encaixada pra fora do Mosaico solta ela de volta, e o
+  botão ⏏ no cabeçalho devolve ela pra posição original.
+- **Arquivos** do Explorer (imagem vira prévia, o resto vira atalho com ícone —
+  duplo clique abre).
+- **Imagens** de qualquer lugar (arrastar do navegador, por exemplo).
+- **Textos e links** — texto vira nota editável, link vira atalho clicável.
+
+## Espaços modulares
+
+- **+ Espaço** (ou `Ctrl+N`, ou duplo clique no fundo) cria um espaço em branco novo.
+- Arraste o **cabeçalho** pra mover, arraste **qualquer borda ou canto** pra
+  redimensionar (com encaixe em grade de 8px).
+- **Layouts** organiza tudo em 2/3 colunas, grade 2×2 ou empilhado.
+- Duplo clique numa nota edita; duplo clique no cabeçalho renomeia;
+  `Delete` apaga o espaço selecionado; `F2` renomeia.
+- O layout é salvo automaticamente em `%AppData%\Mosaico\layout.txt` e
+  restaurado ao abrir — inclusive reencaixando janelas com o mesmo título
+  que estiverem abertas.
+
+## Como a janela encaixada funciona (e por que é leve)
+
+O Mosaico **não engole** a janela do outro programa (isso quebra Chrome e
+apps modernos). A janela continua sendo a janela real do programa; o Mosaico
+só a posiciona sobre o espaço, faz ela acompanhar o layout e minimiza junto.
+Sem Electron, sem framework pesado: é WinForms nativo num único `.exe` de
+~40 KB, sem polling — a captura usa o hook de eventos do próprio Windows.
+
+## Rodar / compilar
+
+Dê dois cliques em **`compilar-e-abrir.bat`** — ele compila com o `csc.exe`
+que já vem no Windows 10/11 e abre o `Mosaico.exe`. Não precisa instalar nada.
+
+## Versões
+
+Começa em **0.0.1** e evolui na faixa 0.x; **1.0.0** é o lançamento final.
+Histórico no [CHANGELOG.md](CHANGELOG.md). Releases são geradas pelo GitHub
+Actions ao subir uma tag `vX.Y.Z`.

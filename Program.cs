@@ -1,0 +1,1346 @@
+// Mosaico v0.0.1 — organizador modular de janelas para Windows.
+// Espacos modulares (slots) que voce move e redimensiona arrastando as bordas.
+// Arraste para dentro: janelas de outros programas (soltando sobre o Mosaico),
+// arquivos, imagens, textos e links. Janelas encaixadas continuam sendo as
+// janelas reais dos programas — o Mosaico so as posiciona sobre o espaco e
+// elas acompanham mover/redimensionar. Nada de Electron: WinForms nativo,
+// um unico .exe pequeno e leve.
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Windows.Forms;
+
+namespace Mosaico
+{
+    internal static class Program
+    {
+        [STAThread]
+        private static void Main()
+        {
+            Native.SetProcessDPIAware();
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            Application.Run(new MainForm());
+        }
+    }
+
+    internal static class Theme
+    {
+        public static readonly Color Bg = Color.FromArgb(16, 20, 24);
+        public static readonly Color CanvasBg = Color.FromArgb(21, 26, 32);
+        public static readonly Color SlotBg = Color.FromArgb(28, 35, 44);
+        public static readonly Color SlotHeader = Color.FromArgb(34, 42, 53);
+        public static readonly Color Border = Color.FromArgb(46, 57, 71);
+        public static readonly Color Accent = Color.FromArgb(245, 181, 68);   // dourado
+        public static readonly Color Accent2 = Color.FromArgb(76, 194, 255);  // ciano
+        public static readonly Color Text = Color.FromArgb(232, 238, 245);
+        public static readonly Color Muted = Color.FromArgb(148, 163, 180);
+        public static readonly Font TitleFont = new Font("Segoe UI Semibold", 10f);
+        public static readonly Font BodyFont = new Font("Segoe UI", 9.5f);
+        public static readonly Font SmallFont = new Font("Segoe UI", 8.5f);
+        public static readonly Font HintFont = new Font("Segoe UI", 10f, FontStyle.Italic);
+
+        public static GraphicsPath Rounded(Rectangle r, int radius)
+        {
+            GraphicsPath p = new GraphicsPath();
+            int d = radius * 2;
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+    }
+
+    internal enum SlotKind { Blank, Window, Image, Note, File, Link }
+
+    internal static class Native
+    {
+        [StructLayout(LayoutKind.Sequential)]
+        public struct RECT { public int Left, Top, Right, Bottom; }
+
+        public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+        public delegate void WinEventProc(IntPtr hook, uint eventType, IntPtr hWnd,
+            int idObject, int idChild, uint thread, uint time);
+
+        public const uint EVENT_SYSTEM_MOVESIZEEND = 0x000B;
+        public const int GWLP_HWNDPARENT = -8;
+        public const int GWL_EXSTYLE = -20;
+        public const int WS_EX_TOOLWINDOW = 0x00000080;
+        public const uint SWP_NOACTIVATE = 0x0010;
+        public const uint SWP_NOOWNERZORDER = 0x0200;
+        public const int SW_RESTORE = 9;
+        public static readonly IntPtr HWND_TOP = IntPtr.Zero;
+
+        [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+        [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
+        [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+        [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);
+        [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+        [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr hWnd);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern int GetClassName(IntPtr hWnd, StringBuilder text, int count);
+        [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+        [DllImport("user32.dll")]
+        public static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+        [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int cmd);
+        [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hWnd, uint flags);
+        [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+        [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+        public static extern IntPtr GetWindowLongPtr64(IntPtr hWnd, int index);
+        [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
+        public static extern IntPtr SetWindowLongPtr64(IntPtr hWnd, int index, IntPtr value);
+        [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
+        public static extern int GetWindowLong32(IntPtr hWnd, int index);
+        [DllImport("user32.dll", EntryPoint = "SetWindowLongW")]
+        public static extern int SetWindowLong32(IntPtr hWnd, int index, int value);
+        [DllImport("user32.dll")]
+        public static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr module,
+            WinEventProc cb, uint pid, uint tid, uint flags);
+        [DllImport("user32.dll")] public static extern bool UnhookWinEvent(IntPtr hook);
+
+        public static IntPtr GetOwner(IntPtr hWnd)
+        {
+            if (IntPtr.Size == 8) return GetWindowLongPtr64(hWnd, GWLP_HWNDPARENT);
+            return new IntPtr(GetWindowLong32(hWnd, GWLP_HWNDPARENT));
+        }
+
+        public static void SetOwner(IntPtr hWnd, IntPtr owner)
+        {
+            if (IntPtr.Size == 8) SetWindowLongPtr64(hWnd, GWLP_HWNDPARENT, owner);
+            else SetWindowLong32(hWnd, GWLP_HWNDPARENT, owner.ToInt32());
+        }
+
+        public static int GetExStyle(IntPtr hWnd)
+        {
+            if (IntPtr.Size == 8) return (int)GetWindowLongPtr64(hWnd, GWL_EXSTYLE).ToInt64();
+            return GetWindowLong32(hWnd, GWL_EXSTYLE);
+        }
+
+        public static string TitleOf(IntPtr hWnd)
+        {
+            StringBuilder sb = new StringBuilder(512);
+            GetWindowText(hWnd, sb, sb.Capacity);
+            return sb.ToString();
+        }
+
+        public static string ClassOf(IntPtr hWnd)
+        {
+            StringBuilder sb = new StringBuilder(256);
+            GetClassName(hWnd, sb, sb.Capacity);
+            return sb.ToString();
+        }
+
+        public static Rectangle RectOf(IntPtr hWnd)
+        {
+            RECT r;
+            if (!GetWindowRect(hWnd, out r)) return Rectangle.Empty;
+            return Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom);
+        }
+    }
+
+    // Um espaco modular do canvas.
+    internal class SlotControl : Panel
+    {
+        public const int HeaderH = 36;
+        private const int Edge = 8;
+        private const int MinW = 220;
+        private const int MinH = 150;
+
+        public SlotKind Kind = SlotKind.Blank;
+        public string TitleText = "Espaço livre";
+        public string Content = "";
+        public IntPtr Docked = IntPtr.Zero;
+        public Rectangle OriginalRect = Rectangle.Empty;
+        public IntPtr OriginalOwner = IntPtr.Zero;
+        public bool Selected = false;
+
+        private Image cachedImage;
+        private Icon fileIcon;
+
+        public event Action<SlotControl> Changed;       // moveu/redimensionou (sincroniza janela)
+        public event Action<SlotControl> DragEnded;     // soltou o arrasto (salva layout)
+        public event Action<SlotControl> CloseRequested;
+        public event Action<SlotControl> ActionRequested; // abrir arquivo/link ou soltar janela
+        public event Action<SlotControl> Picked;          // clicou/selecionou
+        public event Action<SlotControl, IDataObject> DroppedData;
+        public event Action<SlotControl, bool> DoubleClicked; // bool = foi no cabecalho
+
+        public SlotControl()
+        {
+            DoubleBuffered = true;
+            AllowDrop = true;
+            BackColor = Theme.CanvasBg;
+            MinimumSize = new Size(MinW, MinH);
+        }
+
+        public Rectangle BodyRect
+        {
+            get { return new Rectangle(6, HeaderH + 4, Math.Max(10, Width - 12), Math.Max(10, Height - HeaderH - 10)); }
+        }
+
+        public bool HasAction
+        {
+            get { return Kind == SlotKind.Window || Kind == SlotKind.File || Kind == SlotKind.Link; }
+        }
+
+        public string KindLabel
+        {
+            get
+            {
+                switch (Kind)
+                {
+                    case SlotKind.Window: return "JANELA";
+                    case SlotKind.Image: return "IMAGEM";
+                    case SlotKind.Note: return "NOTA";
+                    case SlotKind.File: return "ARQUIVO";
+                    case SlotKind.Link: return "LINK";
+                    default: return "LIVRE";
+                }
+            }
+        }
+
+        public void SetContent(SlotKind kind, string title, string content)
+        {
+            Kind = kind;
+            TitleText = string.IsNullOrEmpty(title) ? "Espaço livre" : title;
+            Content = content == null ? "" : content;
+            if (cachedImage != null) { cachedImage.Dispose(); cachedImage = null; }
+            if (fileIcon != null) { fileIcon.Dispose(); fileIcon = null; }
+            try
+            {
+                if (kind == SlotKind.Image && File.Exists(Content))
+                    cachedImage = LoadScaled(Content, 1280);
+                else if (kind == SlotKind.File && File.Exists(Content))
+                    fileIcon = Icon.ExtractAssociatedIcon(Content);
+            }
+            catch { /* arquivo sumiu: o espaco mostra o caminho mesmo assim */ }
+            Invalidate();
+        }
+
+        private static Image LoadScaled(string path, int maxSide)
+        {
+            using (Image src = Image.FromFile(path))
+            {
+                double scale = Math.Min(1.0, (double)maxSide / Math.Max(src.Width, src.Height));
+                int w = Math.Max(1, (int)(src.Width * scale));
+                int h = Math.Max(1, (int)(src.Height * scale));
+                Bitmap bmp = new Bitmap(w, h);
+                using (Graphics g = Graphics.FromImage(bmp))
+                {
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.DrawImage(src, 0, 0, w, h);
+                }
+                return bmp;
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                if (cachedImage != null) cachedImage.Dispose();
+                if (fileIcon != null) fileIcon.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+
+        // ---------- desenho ----------
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Rectangle full = new Rectangle(0, 0, Width - 1, Height - 1);
+
+            using (GraphicsPath path = Theme.Rounded(full, 10))
+            using (SolidBrush bg = new SolidBrush(Theme.SlotBg))
+                g.FillPath(bg, path);
+
+            // cabecalho
+            using (GraphicsPath hp = Theme.Rounded(new Rectangle(0, 0, Width - 1, HeaderH + 10), 10))
+            using (SolidBrush hb = new SolidBrush(Theme.SlotHeader))
+            {
+                g.SetClip(new Rectangle(0, 0, Width, HeaderH));
+                g.FillPath(hb, hp);
+                g.ResetClip();
+            }
+            using (Pen line = new Pen(Theme.Border))
+                g.DrawLine(line, 0, HeaderH, Width, HeaderH);
+
+            // rotulo do tipo + titulo
+            SizeF labelSize = g.MeasureString(KindLabel, Theme.SmallFont);
+            using (SolidBrush accent = new SolidBrush(Kind == SlotKind.Blank ? Theme.Muted : Theme.Accent))
+                g.DrawString(KindLabel, Theme.SmallFont, accent, 12, (HeaderH - labelSize.Height) / 2);
+            int titleX = 12 + (int)labelSize.Width + 10;
+            int buttonsW = HasAction ? 68 : 34;
+            Rectangle titleRect = new Rectangle(titleX, 0, Math.Max(10, Width - titleX - buttonsW - 4), HeaderH);
+            using (SolidBrush tb = new SolidBrush(Theme.Text))
+            using (StringFormat sf = new StringFormat())
+            {
+                sf.Trimming = StringTrimming.EllipsisCharacter;
+                sf.FormatFlags = StringFormatFlags.NoWrap;
+                sf.LineAlignment = StringAlignment.Center;
+                g.DrawString(TitleText, Theme.TitleFont, tb, titleRect, sf);
+            }
+
+            // botoes do cabecalho
+            DrawHeaderButton(g, CloseRect, "✕", Theme.Muted);
+            if (HasAction)
+                DrawHeaderButton(g, ActionRect, Kind == SlotKind.Window ? "⏏" : "↗", Theme.Accent2);
+
+            DrawBody(g);
+
+            using (GraphicsPath path = Theme.Rounded(full, 10))
+            using (Pen border = new Pen(Selected ? Theme.Accent : Theme.Border, Selected ? 2f : 1f))
+                g.DrawPath(border, path);
+        }
+
+        private Rectangle CloseRect { get { return new Rectangle(Width - 34, 0, 34, HeaderH); } }
+        private Rectangle ActionRect { get { return new Rectangle(Width - 68, 0, 34, HeaderH); } }
+
+        private void DrawHeaderButton(Graphics g, Rectangle r, string glyph, Color color)
+        {
+            using (SolidBrush b = new SolidBrush(color))
+            using (StringFormat sf = new StringFormat())
+            {
+                sf.Alignment = StringAlignment.Center;
+                sf.LineAlignment = StringAlignment.Center;
+                g.DrawString(glyph, Theme.BodyFont, b, r, sf);
+            }
+        }
+
+        private void DrawBody(Graphics g)
+        {
+            Rectangle body = BodyRect;
+            switch (Kind)
+            {
+                case SlotKind.Blank:
+                    using (Pen dash = new Pen(Theme.Border) { DashStyle = DashStyle.Dash })
+                    using (GraphicsPath p = Theme.Rounded(body, 8))
+                        g.DrawPath(dash, p);
+                    DrawCentered(g, body, "Arraste uma janela, arquivo,\nimagem, texto ou link pra cá", Theme.HintFont, Theme.Muted);
+                    break;
+                case SlotKind.Window:
+                    // A janela real fica por cima; isto aparece so se ela sumir.
+                    DrawCentered(g, body, "Janela encaixada:\n" + TitleText, Theme.BodyFont, Theme.Muted);
+                    break;
+                case SlotKind.Image:
+                    if (cachedImage != null)
+                    {
+                        Rectangle fit = FitRect(cachedImage.Size, body);
+                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                        g.DrawImage(cachedImage, fit);
+                    }
+                    else DrawCentered(g, body, "Imagem não encontrada:\n" + Content, Theme.BodyFont, Theme.Muted);
+                    break;
+                case SlotKind.Note:
+                    using (SolidBrush b = new SolidBrush(Theme.Text))
+                        g.DrawString(Content, Theme.BodyFont, b,
+                            new Rectangle(body.X + 10, body.Y + 8, body.Width - 20, body.Height - 16));
+                    break;
+                case SlotKind.File:
+                    if (fileIcon != null)
+                        g.DrawIcon(fileIcon, new Rectangle(body.X + (body.Width - 48) / 2, body.Y + 18, 48, 48));
+                    DrawCentered(g, new Rectangle(body.X + 8, body.Y + 74, body.Width - 16, 60),
+                        Path.GetFileName(Content) + "\n" + Content, Theme.BodyFont, Theme.Text);
+                    break;
+                case SlotKind.Link:
+                    DrawCentered(g, body, "🌐\n" + Content, Theme.BodyFont, Theme.Accent2);
+                    break;
+            }
+        }
+
+        private static Rectangle FitRect(Size img, Rectangle box)
+        {
+            double scale = Math.Min((double)box.Width / img.Width, (double)box.Height / img.Height);
+            int w = Math.Max(1, (int)(img.Width * scale));
+            int h = Math.Max(1, (int)(img.Height * scale));
+            return new Rectangle(box.X + (box.Width - w) / 2, box.Y + (box.Height - h) / 2, w, h);
+        }
+
+        private static void DrawCentered(Graphics g, Rectangle r, string text, Font font, Color color)
+        {
+            using (SolidBrush b = new SolidBrush(color))
+            using (StringFormat sf = new StringFormat())
+            {
+                sf.Alignment = StringAlignment.Center;
+                sf.LineAlignment = StringAlignment.Center;
+                sf.Trimming = StringTrimming.EllipsisCharacter;
+                g.DrawString(text, font, b, r, sf);
+            }
+        }
+
+        // ---------- mover / redimensionar arrastando ----------
+        private enum DragMode { None, Move, Resize }
+        private DragMode dragMode = DragMode.None;
+        private int resizeDir; // bits: 1=esq 2=dir 4=topo 8=base
+        private Point dragStartScreen;
+        private Rectangle dragStartBounds;
+
+        private int EdgeAt(Point p)
+        {
+            int d = 0;
+            if (p.X <= Edge) d |= 1;
+            if (p.X >= Width - Edge) d |= 2;
+            if (p.Y <= Edge) d |= 4;
+            if (p.Y >= Height - Edge) d |= 8;
+            return d;
+        }
+
+        private static Cursor CursorFor(int dir)
+        {
+            if (dir == 5 || dir == 10) return Cursors.SizeNWSE;
+            if (dir == 6 || dir == 9) return Cursors.SizeNESW;
+            if (dir == 1 || dir == 2) return Cursors.SizeWE;
+            if (dir == 4 || dir == 8) return Cursors.SizeNS;
+            return Cursors.Default;
+        }
+
+        private static int Snap(int v) { return (int)Math.Round(v / 8.0) * 8; }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            if (Picked != null) Picked(this);
+            if (CloseRect.Contains(e.Location))
+            {
+                if (CloseRequested != null) CloseRequested(this);
+                return;
+            }
+            if (HasAction && ActionRect.Contains(e.Location))
+            {
+                if (ActionRequested != null) ActionRequested(this);
+                return;
+            }
+            int dir = EdgeAt(e.Location);
+            if (dir != 0) { dragMode = DragMode.Resize; resizeDir = dir; }
+            else if (e.Y < HeaderH) dragMode = DragMode.Move;
+            else return;
+            dragStartScreen = PointToScreen(e.Location);
+            dragStartBounds = Bounds;
+            Capture = true;
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            if (dragMode == DragMode.None)
+            {
+                int dir = EdgeAt(e.Location);
+                Cursor = dir != 0 ? CursorFor(dir) : (e.Y < HeaderH ? Cursors.SizeAll : Cursors.Default);
+                return;
+            }
+            Point now = PointToScreen(e.Location);
+            int dx = now.X - dragStartScreen.X;
+            int dy = now.Y - dragStartScreen.Y;
+            Rectangle b = dragStartBounds;
+            if (dragMode == DragMode.Move)
+            {
+                b.X = Math.Max(0, Snap(b.X + dx));
+                b.Y = Math.Max(0, Snap(b.Y + dy));
+            }
+            else
+            {
+                if ((resizeDir & 2) != 0) b.Width = Math.Max(MinW, Snap(b.Width + dx));
+                if ((resizeDir & 8) != 0) b.Height = Math.Max(MinH, Snap(b.Height + dy));
+                if ((resizeDir & 1) != 0)
+                {
+                    int newX = Math.Max(0, Snap(b.X + dx));
+                    b.Width = Math.Max(MinW, b.Right - newX);
+                    b.X = b.Right - b.Width;
+                }
+                if ((resizeDir & 4) != 0)
+                {
+                    int newY = Math.Max(0, Snap(b.Y + dy));
+                    b.Height = Math.Max(MinH, b.Bottom - newY);
+                    b.Y = b.Bottom - b.Height;
+                }
+            }
+            if (b != Bounds)
+            {
+                Bounds = b;
+                if (Changed != null) Changed(this);
+            }
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (dragMode != DragMode.None)
+            {
+                dragMode = DragMode.None;
+                Capture = false;
+                if (DragEnded != null) DragEnded(this);
+            }
+        }
+
+        protected override void OnDoubleClick(EventArgs e)
+        {
+            base.OnDoubleClick(e);
+            Point p = PointToClient(Cursor.Position);
+            if (DoubleClicked != null) DoubleClicked(this, p.Y < HeaderH);
+        }
+
+        // ---------- arrastar coisas pra dentro ----------
+        protected override void OnDragEnter(DragEventArgs e)
+        {
+            e.Effect = HasUsableData(e.Data) ? DragDropEffects.Copy : DragDropEffects.None;
+            if (e.Effect != DragDropEffects.None) { Selected = true; Invalidate(); }
+        }
+
+        protected override void OnDragLeave(EventArgs e) { Invalidate(); }
+
+        protected override void OnDragDrop(DragEventArgs e)
+        {
+            if (DroppedData != null) DroppedData(this, e.Data);
+        }
+
+        public static bool HasUsableData(IDataObject data)
+        {
+            return data.GetDataPresent(DataFormats.FileDrop)
+                || data.GetDataPresent(DataFormats.Bitmap)
+                || data.GetDataPresent(DataFormats.UnicodeText)
+                || data.GetDataPresent(DataFormats.Text);
+        }
+    }
+
+    // Dialogo simples de texto (nota / renomear).
+    internal class TextDialog : Form
+    {
+        private readonly TextBox box;
+        public string ResultText { get { return box.Text; } }
+
+        public TextDialog(string title, string initial, bool multiline)
+        {
+            Text = title;
+            BackColor = Theme.Bg;
+            ForeColor = Theme.Text;
+            Font = Theme.BodyFont;
+            StartPosition = FormStartPosition.CenterParent;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            ClientSize = new Size(460, multiline ? 300 : 130);
+
+            box = new TextBox();
+            box.Multiline = multiline;
+            box.Text = initial == null ? "" : initial;
+            box.BackColor = Theme.SlotBg;
+            box.ForeColor = Theme.Text;
+            box.BorderStyle = BorderStyle.FixedSingle;
+            box.SetBounds(14, 14, ClientSize.Width - 28, ClientSize.Height - 70);
+            box.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
+            if (multiline) box.ScrollBars = ScrollBars.Vertical;
+            Controls.Add(box);
+
+            Button ok = MakeButton("Salvar", DialogResult.OK);
+            ok.SetBounds(ClientSize.Width - 196, ClientSize.Height - 46, 88, 32);
+            Button cancel = MakeButton("Cancelar", DialogResult.Cancel);
+            cancel.SetBounds(ClientSize.Width - 100, ClientSize.Height - 46, 88, 32);
+            Controls.Add(ok);
+            Controls.Add(cancel);
+            AcceptButton = ok;
+            CancelButton = cancel;
+        }
+
+        private Button MakeButton(string text, DialogResult result)
+        {
+            Button b = new Button();
+            b.Text = text;
+            b.DialogResult = result;
+            b.FlatStyle = FlatStyle.Flat;
+            b.BackColor = Theme.SlotHeader;
+            b.ForeColor = Theme.Text;
+            b.FlatAppearance.BorderColor = Theme.Border;
+            return b;
+        }
+    }
+
+    internal class MainForm : Form
+    {
+        private const string Version = "0.0.1";
+        private readonly Panel canvas;
+        private readonly Label status;
+        private readonly Button captureButton;
+        private readonly List<SlotControl> slots = new List<SlotControl>();
+        private SlotControl selected;
+        private bool captureOnDrop = true;
+        private Native.WinEventProc hookProc;
+        private IntPtr hook = IntPtr.Zero;
+        private readonly Timer watchdog;
+
+        private static string DataDir
+        {
+            get
+            {
+                string dir = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Mosaico");
+                Directory.CreateDirectory(dir);
+                return dir;
+            }
+        }
+        private static string LayoutPath { get { return Path.Combine(DataDir, "layout.txt"); } }
+
+        public MainForm()
+        {
+            Text = "Mosaico v" + Version;
+            BackColor = Theme.Bg;
+            ForeColor = Theme.Text;
+            Font = Theme.BodyFont;
+            MinimumSize = new Size(760, 520);
+            Size = new Size(1280, 800);
+            StartPosition = FormStartPosition.CenterScreen;
+            KeyPreview = true;
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+
+            // barra superior
+            Panel toolbar = new Panel();
+            toolbar.Dock = DockStyle.Top;
+            toolbar.Height = 52;
+            toolbar.BackColor = Theme.Bg;
+            Controls.Add(toolbar);
+
+            Label logo = new Label();
+            logo.Text = "▦ MOSAICO";
+            logo.Font = new Font("Segoe UI Semibold", 13f);
+            logo.ForeColor = Theme.Accent;
+            logo.AutoSize = true;
+            logo.Location = new Point(14, 13);
+            toolbar.Controls.Add(logo);
+
+            int x = 150;
+            x = AddToolbarButton(toolbar, x, "+ Espaço", delegate { AddSlotAtCascade(); });
+            x = AddToolbarButton(toolbar, x, "🪟 Janelas abertas ▾", delegate(object s, EventArgs e)
+            {
+                ShowWindowsMenu((Control)s);
+            });
+            x = AddToolbarButton(toolbar, x, "Layouts ▾", delegate(object s, EventArgs e)
+            {
+                ShowLayoutsMenu((Control)s);
+            });
+            captureButton = null;
+            x = AddToolbarButton(toolbar, x, "", delegate
+            {
+                captureOnDrop = !captureOnDrop;
+                RefreshCaptureButton();
+                SetStatus(captureOnDrop
+                    ? "Captura ligada: arraste a janela de um programa pra cima do Mosaico e solte."
+                    : "Captura desligada: use o menu Janelas abertas para encaixar.");
+                SaveLayout();
+            }, out captureButton);
+            x = AddToolbarButton(toolbar, x, "Soltar tudo", delegate { ReleaseAll(true); });
+            AddToolbarButton(toolbar, x, "Salvar layout", delegate
+            {
+                SaveLayout();
+                SetStatus("Layout salvo.");
+            });
+            RefreshCaptureButton();
+
+            // barra de status / dicas
+            status = new Label();
+            status.Dock = DockStyle.Bottom;
+            status.Height = 28;
+            status.BackColor = Theme.Bg;
+            status.ForeColor = Theme.Muted;
+            status.Font = Theme.SmallFont;
+            status.TextAlign = ContentAlignment.MiddleLeft;
+            status.Padding = new Padding(12, 0, 0, 0);
+            Controls.Add(status);
+
+            // canvas modular
+            canvas = new Panel();
+            canvas.Dock = DockStyle.Fill;
+            canvas.BackColor = Theme.CanvasBg;
+            canvas.AutoScroll = true;
+            canvas.AllowDrop = true;
+            canvas.DoubleClick += delegate
+            {
+                Point p = canvas.PointToClient(Cursor.Position);
+                p.Offset(-canvas.AutoScrollPosition.X, -canvas.AutoScrollPosition.Y);
+                AddSlot(new Rectangle(Math.Max(8, p.X - 210), Math.Max(8, p.Y - 18), 420, 300));
+                SaveLayout();
+            };
+            canvas.Click += delegate { SelectSlot(null); };
+            canvas.DragEnter += delegate(object s, DragEventArgs e)
+            {
+                e.Effect = SlotControl.HasUsableData(e.Data) ? DragDropEffects.Copy : DragDropEffects.None;
+            };
+            canvas.DragDrop += delegate(object s, DragEventArgs e)
+            {
+                Point p = canvas.PointToClient(new Point(e.X, e.Y));
+                p.Offset(-canvas.AutoScrollPosition.X, -canvas.AutoScrollPosition.Y);
+                ProcessDrop(null, e.Data, p);
+            };
+            canvas.Paint += PaintCanvasGrid;
+            Controls.Add(canvas);
+            canvas.BringToFront();
+            toolbar.BringToFront();
+            status.BringToFront();
+
+            if (!LoadLayout())
+            {
+                AddSlot(new Rectangle(16, 16, 560, 420));
+                AddSlot(new Rectangle(592, 16, 560, 420));
+                SetStatus("Arraste a janela de um programa pra cá e solte — ou use Janelas abertas. Duplo clique no fundo cria um espaço novo.");
+            }
+
+            // captura de janelas arrastadas (sem polling: hook do Windows)
+            hookProc = OnMoveSizeEnd;
+            hook = Native.SetWinEventHook(Native.EVENT_SYSTEM_MOVESIZEEND,
+                Native.EVENT_SYSTEM_MOVESIZEEND, IntPtr.Zero, hookProc, 0, 0, 0);
+
+            // vigia leve: so confere se janelas encaixadas ainda existem
+            watchdog = new Timer();
+            watchdog.Interval = 700;
+            watchdog.Tick += delegate { WatchDocked(); };
+            watchdog.Start();
+
+            Move += delegate { SyncAllDocked(); };
+            Resize += delegate { SyncAllDocked(); };
+            Activated += delegate { RaiseDocked(); };
+            FormClosing += delegate
+            {
+                SaveLayout();
+                ReleaseAll(true);
+                if (hook != IntPtr.Zero) Native.UnhookWinEvent(hook);
+            };
+            KeyDown += OnKeyDown;
+        }
+
+        private int AddToolbarButton(Panel toolbar, int x, string text, EventHandler onClick)
+        {
+            Button ignored;
+            return AddToolbarButton(toolbar, x, text, onClick, out ignored);
+        }
+
+        private int AddToolbarButton(Panel toolbar, int x, string text, EventHandler onClick, out Button button)
+        {
+            button = new Button();
+            button.Text = text;
+            button.FlatStyle = FlatStyle.Flat;
+            button.BackColor = Theme.SlotHeader;
+            button.ForeColor = Theme.Text;
+            button.Font = Theme.BodyFont;
+            button.FlatAppearance.BorderColor = Theme.Border;
+            button.FlatAppearance.MouseOverBackColor = Theme.Border;
+            int w = Math.Max(96, TextRenderer.MeasureText(text.Length > 0 ? text : "● Capturar ao soltar", Theme.BodyFont).Width + 28);
+            button.SetBounds(x, 10, w, 32);
+            button.Click += onClick;
+            toolbar.Controls.Add(button);
+            return x + w + 8;
+        }
+
+        private void RefreshCaptureButton()
+        {
+            captureButton.Text = (captureOnDrop ? "● " : "○ ") + "Capturar ao soltar";
+            captureButton.ForeColor = captureOnDrop ? Theme.Accent : Theme.Muted;
+        }
+
+        private void SetStatus(string text) { status.Text = text; }
+
+        private void PaintCanvasGrid(object sender, PaintEventArgs e)
+        {
+            int ox = canvas.AutoScrollPosition.X % 24;
+            int oy = canvas.AutoScrollPosition.Y % 24;
+            using (SolidBrush dot = new SolidBrush(Theme.Border))
+            {
+                for (int gx = ox; gx < canvas.ClientSize.Width; gx += 24)
+                    for (int gy = oy; gy < canvas.ClientSize.Height; gy += 24)
+                        e.Graphics.FillRectangle(dot, gx, gy, 2, 2);
+            }
+        }
+
+        private void OnKeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.Control && e.KeyCode == Keys.N) { AddSlotAtCascade(); e.Handled = true; }
+            else if (e.Control && e.KeyCode == Keys.S) { SaveLayout(); SetStatus("Layout salvo."); e.Handled = true; }
+            else if (e.KeyCode == Keys.Delete && selected != null) { RemoveSlot(selected); e.Handled = true; }
+            else if (e.KeyCode == Keys.F2 && selected != null) { RenameSlot(selected); e.Handled = true; }
+        }
+
+        // ---------- espacos ----------
+        private SlotControl AddSlot(Rectangle bounds)
+        {
+            SlotControl slot = new SlotControl();
+            slot.Bounds = bounds;
+            slot.Picked += delegate(SlotControl s) { SelectSlot(s); };
+            slot.Changed += delegate(SlotControl s) { PositionDocked(s); UpdateScrollArea(); };
+            slot.DragEnded += delegate { SaveLayout(); };
+            slot.CloseRequested += delegate(SlotControl s) { RemoveSlot(s); };
+            slot.ActionRequested += delegate(SlotControl s) { SlotAction(s); };
+            slot.DroppedData += delegate(SlotControl s, IDataObject data)
+            {
+                ProcessDrop(s, data, s.Location);
+            };
+            slot.DoubleClicked += delegate(SlotControl s, bool header)
+            {
+                if (header) RenameSlot(s);
+                else SlotDoubleClick(s);
+            };
+            slots.Add(slot);
+            canvas.Controls.Add(slot);
+            slot.BringToFront();
+            SelectSlot(slot);
+            UpdateScrollArea();
+            return slot;
+        }
+
+        private void AddSlotAtCascade()
+        {
+            int offset = (slots.Count % 6) * 36;
+            int w = Math.Max(360, Math.Min(560, canvas.ClientSize.Width / 2 - 24));
+            int h = Math.Max(260, Math.Min(420, canvas.ClientSize.Height - 32));
+            AddSlot(new Rectangle(16 + offset, 16 + offset, w, h));
+            SaveLayout();
+            SetStatus("Espaço novo criado. Arraste algo pra dentro dele, ou mova/redimensione pelas bordas.");
+        }
+
+        private void RemoveSlot(SlotControl slot)
+        {
+            Undock(slot, true);
+            slots.Remove(slot);
+            canvas.Controls.Remove(slot);
+            if (selected == slot) selected = null;
+            slot.Dispose();
+            UpdateScrollArea();
+            SaveLayout();
+        }
+
+        private void SelectSlot(SlotControl slot)
+        {
+            selected = slot;
+            foreach (SlotControl s in slots)
+            {
+                bool now = s == slot;
+                if (s.Selected != now) { s.Selected = now; s.Invalidate(); }
+            }
+            if (slot != null) slot.BringToFront();
+        }
+
+        private void UpdateScrollArea()
+        {
+            int maxX = 0, maxY = 0;
+            foreach (SlotControl s in slots)
+            {
+                maxX = Math.Max(maxX, s.Right + 16);
+                maxY = Math.Max(maxY, s.Bottom + 16);
+            }
+            canvas.AutoScrollMinSize = new Size(maxX, maxY);
+        }
+
+        private void RenameSlot(SlotControl slot)
+        {
+            using (TextDialog dlg = new TextDialog("Renomear espaço", slot.TitleText, false))
+            {
+                if (dlg.ShowDialog(this) == DialogResult.OK && dlg.ResultText.Trim().Length > 0)
+                {
+                    slot.TitleText = dlg.ResultText.Trim();
+                    slot.Invalidate();
+                    SaveLayout();
+                }
+            }
+        }
+
+        private void SlotDoubleClick(SlotControl slot)
+        {
+            if (slot.Kind == SlotKind.Note || slot.Kind == SlotKind.Blank)
+            {
+                using (TextDialog dlg = new TextDialog("Nota", slot.Kind == SlotKind.Note ? slot.Content : "", true))
+                {
+                    if (dlg.ShowDialog(this) == DialogResult.OK)
+                    {
+                        string text = dlg.ResultText;
+                        string title = text.Split('\n')[0].Trim();
+                        if (title.Length > 48) title = title.Substring(0, 48) + "…";
+                        slot.SetContent(SlotKind.Note, title.Length > 0 ? title : "Nota", text);
+                        SaveLayout();
+                    }
+                }
+            }
+            else SlotAction(slot);
+        }
+
+        private void SlotAction(SlotControl slot)
+        {
+            try
+            {
+                if (slot.Kind == SlotKind.Window)
+                {
+                    string title = slot.TitleText;
+                    Undock(slot, true);
+                    slot.SetContent(SlotKind.Blank, "Espaço livre", "");
+                    SetStatus("Janela solta: " + title);
+                    SaveLayout();
+                }
+                else if (slot.Kind == SlotKind.File || slot.Kind == SlotKind.Link)
+                    Process.Start(slot.Content);
+            }
+            catch (Exception ex) { SetStatus("Não consegui abrir: " + ex.Message); }
+        }
+
+        // ---------- arrastar coisas pra dentro ----------
+        private void ProcessDrop(SlotControl target, IDataObject data, Point canvasPoint)
+        {
+            try
+            {
+                if (data.GetDataPresent(DataFormats.FileDrop))
+                {
+                    string[] files = (string[])data.GetData(DataFormats.FileDrop);
+                    bool first = true;
+                    foreach (string file in files)
+                    {
+                        SlotControl slot = first && target != null ? target
+                            : AddSlot(new Rectangle(canvasPoint.X, canvasPoint.Y, 420, 300));
+                        FillFromFile(slot, file);
+                        canvasPoint.Offset(36, 36);
+                        first = false;
+                    }
+                }
+                else if (data.GetDataPresent(DataFormats.Bitmap))
+                {
+                    Image img = (Image)data.GetData(DataFormats.Bitmap);
+                    string dir = Path.Combine(DataDir, "imagens");
+                    Directory.CreateDirectory(dir);
+                    string path = Path.Combine(dir, DateTime.Now.ToString("yyyyMMdd-HHmmss-fff") + ".png");
+                    img.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+                    SlotControl slot = target != null ? target
+                        : AddSlot(new Rectangle(canvasPoint.X, canvasPoint.Y, 420, 300));
+                    slot.SetContent(SlotKind.Image, "Imagem colada", path);
+                }
+                else if (data.GetDataPresent(DataFormats.UnicodeText) || data.GetDataPresent(DataFormats.Text))
+                {
+                    string text = (string)data.GetData(DataFormats.UnicodeText);
+                    if (text == null) text = (string)data.GetData(DataFormats.Text);
+                    if (text == null) return;
+                    text = text.Trim();
+                    SlotControl slot = target != null ? target
+                        : AddSlot(new Rectangle(canvasPoint.X, canvasPoint.Y, 420, 300));
+                    if (text.StartsWith("http://") || text.StartsWith("https://"))
+                        slot.SetContent(SlotKind.Link, text, text);
+                    else
+                    {
+                        string title = text.Split('\n')[0].Trim();
+                        if (title.Length > 48) title = title.Substring(0, 48) + "…";
+                        slot.SetContent(SlotKind.Note, title.Length > 0 ? title : "Nota", text);
+                    }
+                }
+                SaveLayout();
+            }
+            catch (Exception ex) { SetStatus("Não consegui soltar isso aqui: " + ex.Message); }
+        }
+
+        private void FillFromFile(SlotControl slot, string file)
+        {
+            string ext = Path.GetExtension(file).ToLowerInvariant();
+            bool isImage = ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".gif"
+                || ext == ".bmp" || ext == ".webp";
+            Undock(slot, true);
+            slot.SetContent(isImage ? SlotKind.Image : SlotKind.File, Path.GetFileName(file), file);
+        }
+
+        // ---------- janelas de outros programas ----------
+        private List<KeyValuePair<IntPtr, string>> ListOpenWindows()
+        {
+            List<KeyValuePair<IntPtr, string>> result = new List<KeyValuePair<IntPtr, string>>();
+            Native.EnumWindows(delegate(IntPtr hWnd, IntPtr lParam)
+            {
+                if (hWnd == Handle || !Native.IsWindowVisible(hWnd)) return true;
+                if (Native.GetAncestor(hWnd, 2) != hWnd) return true; // so janelas raiz
+                if ((Native.GetExStyle(hWnd) & Native.WS_EX_TOOLWINDOW) != 0) return true;
+                string cls = Native.ClassOf(hWnd);
+                if (cls == "Shell_TrayWnd" || cls == "Progman" || cls == "WorkerW") return true;
+                string title = Native.TitleOf(hWnd).Trim();
+                if (title.Length == 0) return true;
+                Rectangle r = Native.RectOf(hWnd);
+                if (r.Width < 120 || r.Height < 80) return true;
+                foreach (SlotControl s in slots) if (s.Docked == hWnd) return true;
+                string label = title;
+                try
+                {
+                    uint pid;
+                    Native.GetWindowThreadProcessId(hWnd, out pid);
+                    label = title + "  —  " + Process.GetProcessById((int)pid).ProcessName;
+                }
+                catch { }
+                result.Add(new KeyValuePair<IntPtr, string>(hWnd, label));
+                return true;
+            }, IntPtr.Zero);
+            return result;
+        }
+
+        private void ShowWindowsMenu(Control anchor)
+        {
+            ContextMenuStrip menu = new ContextMenuStrip();
+            menu.BackColor = Theme.SlotBg;
+            menu.ForeColor = Theme.Text;
+            menu.Font = Theme.BodyFont;
+            List<KeyValuePair<IntPtr, string>> windows = ListOpenWindows();
+            if (windows.Count == 0)
+            {
+                ToolStripMenuItem none = new ToolStripMenuItem("Nenhuma janela disponível");
+                none.Enabled = false;
+                menu.Items.Add(none);
+            }
+            foreach (KeyValuePair<IntPtr, string> w in windows)
+            {
+                IntPtr hwnd = w.Key;
+                ToolStripMenuItem item = new ToolStripMenuItem(w.Value);
+                item.Click += delegate { DockIntoBestSlot(hwnd); };
+                menu.Items.Add(item);
+            }
+            menu.Show(anchor, new Point(0, anchor.Height + 4));
+        }
+
+        private void ShowLayoutsMenu(Control anchor)
+        {
+            ContextMenuStrip menu = new ContextMenuStrip();
+            menu.BackColor = Theme.SlotBg;
+            menu.ForeColor = Theme.Text;
+            menu.Font = Theme.BodyFont;
+            AddLayoutItem(menu, "2 colunas", 2);
+            AddLayoutItem(menu, "3 colunas", 3);
+            AddLayoutItem(menu, "Grade 2 × 2", -2);
+            AddLayoutItem(menu, "Empilhar na vertical", 1);
+            menu.Items.Add(new ToolStripSeparator());
+            ToolStripMenuItem max = new ToolStripMenuItem("Maximizar espaço selecionado");
+            max.Click += delegate
+            {
+                if (selected == null) { SetStatus("Selecione um espaço primeiro."); return; }
+                selected.Bounds = new Rectangle(12, 12,
+                    Math.Max(300, canvas.ClientSize.Width - 24),
+                    Math.Max(200, canvas.ClientSize.Height - 24));
+                PositionDocked(selected);
+                UpdateScrollArea();
+                SaveLayout();
+            };
+            menu.Items.Add(max);
+            menu.Show(anchor, new Point(0, anchor.Height + 4));
+        }
+
+        private void AddLayoutItem(ContextMenuStrip menu, string text, int cols)
+        {
+            ToolStripMenuItem item = new ToolStripMenuItem(text);
+            item.Click += delegate { ApplyGridLayout(cols); };
+            menu.Items.Add(item);
+        }
+
+        private void ApplyGridLayout(int cols)
+        {
+            if (cols == -2) { while (slots.Count < 4) AddSlot(new Rectangle(16, 16, 420, 300)); cols = 2; }
+            if (slots.Count == 0) { SetStatus("Crie um espaço primeiro."); return; }
+            int rows = (int)Math.Ceiling((double)slots.Count / cols);
+            int gap = 12;
+            int w = (canvas.ClientSize.Width - gap * (cols + 1)) / cols;
+            int h = (canvas.ClientSize.Height - gap * (rows + 1)) / rows;
+            for (int i = 0; i < slots.Count; i++)
+            {
+                int col = i % cols;
+                int row = i / cols;
+                slots[i].Bounds = new Rectangle(
+                    gap + col * (w + gap), gap + row * (h + gap),
+                    Math.Max(220, w), Math.Max(150, h));
+                PositionDocked(slots[i]);
+            }
+            UpdateScrollArea();
+            SaveLayout();
+            SetStatus("Layout aplicado.");
+        }
+
+        private SlotControl BestSlotFor(IntPtr hwnd)
+        {
+            if (selected != null && selected.Kind == SlotKind.Blank) return selected;
+            foreach (SlotControl s in slots) if (s.Kind == SlotKind.Blank) return s;
+            Rectangle r = Native.RectOf(hwnd);
+            int w = Math.Max(360, Math.Min(720, r.Width));
+            int h = Math.Max(260, Math.Min(560, r.Height + SlotControl.HeaderH));
+            return AddSlot(new Rectangle(16 + (slots.Count % 6) * 36, 16 + (slots.Count % 6) * 36, w, h));
+        }
+
+        private void DockIntoBestSlot(IntPtr hwnd)
+        {
+            DockWindow(BestSlotFor(hwnd), hwnd);
+            SaveLayout();
+        }
+
+        private void DockWindow(SlotControl slot, IntPtr hwnd)
+        {
+            if (slot.Docked == hwnd) { PositionDocked(slot); return; }
+            Undock(slot, true);
+            slot.Docked = hwnd;
+            slot.OriginalRect = Native.RectOf(hwnd);
+            slot.OriginalOwner = Native.GetOwner(hwnd);
+            string title = Native.TitleOf(hwnd).Trim();
+            slot.SetContent(SlotKind.Window, title.Length > 0 ? title : "Janela", title);
+            // Janela "adotada": fica sempre sobre o Mosaico e minimiza junto,
+            // sem ser engolida de verdade (o programa continua intacto).
+            Native.SetOwner(hwnd, Handle);
+            if (Native.IsIconic(hwnd)) Native.ShowWindow(hwnd, Native.SW_RESTORE);
+            if (Native.IsZoomed(hwnd)) Native.ShowWindow(hwnd, Native.SW_RESTORE);
+            PositionDocked(slot);
+            SelectSlot(slot);
+            SetStatus("Janela encaixada: " + slot.TitleText + "  (⏏ no cabeçalho solta ela de volta)");
+        }
+
+        private void Undock(SlotControl slot, bool restorePosition)
+        {
+            IntPtr hwnd = slot.Docked;
+            if (hwnd == IntPtr.Zero) return;
+            slot.Docked = IntPtr.Zero;
+            if (Native.IsWindow(hwnd))
+            {
+                Native.SetOwner(hwnd, slot.OriginalOwner);
+                Rectangle orig = slot.OriginalRect;
+                if (restorePosition && orig != Rectangle.Empty)
+                    Native.SetWindowPos(hwnd, Native.HWND_TOP,
+                        orig.X, orig.Y, orig.Width, orig.Height,
+                        Native.SWP_NOACTIVATE);
+            }
+            slot.OriginalOwner = IntPtr.Zero;
+            slot.OriginalRect = Rectangle.Empty;
+        }
+
+        private void ReleaseAll(bool restorePositions)
+        {
+            foreach (SlotControl s in slots)
+            {
+                if (s.Docked != IntPtr.Zero)
+                {
+                    Undock(s, restorePositions);
+                    s.SetContent(SlotKind.Blank, "Espaço livre", "");
+                }
+            }
+            SetStatus("Todas as janelas foram soltas.");
+            SaveLayout();
+        }
+
+        private void PositionDocked(SlotControl slot)
+        {
+            if (slot.Docked == IntPtr.Zero || !Native.IsWindow(slot.Docked)) return;
+            if (WindowState == FormWindowState.Minimized) return;
+            Rectangle body = slot.BodyRect;
+            Point screen = slot.PointToScreen(body.Location);
+            Native.SetWindowPos(slot.Docked, Native.HWND_TOP, screen.X, screen.Y,
+                body.Width, body.Height,
+                Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER);
+        }
+
+        private void SyncAllDocked()
+        {
+            foreach (SlotControl s in slots) PositionDocked(s);
+        }
+
+        private void RaiseDocked()
+        {
+            foreach (SlotControl s in slots)
+            {
+                if (s.Docked != IntPtr.Zero && Native.IsWindow(s.Docked))
+                    Native.SetWindowPos(s.Docked, Native.HWND_TOP, 0, 0, 0, 0,
+                        Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER | 0x0002 | 0x0001);
+            }
+            SyncAllDocked();
+        }
+
+        private void WatchDocked()
+        {
+            foreach (SlotControl s in slots)
+            {
+                if (s.Docked == IntPtr.Zero) continue;
+                if (!Native.IsWindow(s.Docked))
+                {
+                    s.Docked = IntPtr.Zero;
+                    s.SetContent(SlotKind.Blank, "Espaço livre", "");
+                    SetStatus("Uma janela encaixada foi fechada; o espaço ficou livre.");
+                    SaveLayout();
+                    continue;
+                }
+                if (Native.IsIconic(s.Docked))
+                {
+                    Native.ShowWindow(s.Docked, Native.SW_RESTORE);
+                    PositionDocked(s);
+                }
+                string title = Native.TitleOf(s.Docked).Trim();
+                if (title.Length > 0 && title != s.TitleText)
+                {
+                    s.TitleText = title;
+                    s.Content = title;
+                    s.Invalidate();
+                }
+            }
+        }
+
+        // Arrastou uma janela de verdade e soltou: encaixa, troca de espaco ou solta.
+        private void OnMoveSizeEnd(IntPtr hookHandle, uint eventType, IntPtr hwnd,
+            int idObject, int idChild, uint thread, uint time)
+        {
+            if (hwnd == IntPtr.Zero || hwnd == Handle) return;
+            if (WindowState == FormWindowState.Minimized || !Visible) return;
+            if (Native.GetAncestor(hwnd, 2) != hwnd) return;
+
+            SlotControl dockedSlot = null;
+            foreach (SlotControl s in slots) if (s.Docked == hwnd) dockedSlot = s;
+
+            Rectangle winRect = Native.RectOf(hwnd);
+            Point center = new Point(winRect.X + winRect.Width / 2, winRect.Y + winRect.Height / 2);
+            Rectangle canvasScreen = canvas.RectangleToScreen(canvas.ClientRectangle);
+
+            if (dockedSlot != null)
+            {
+                if (!canvasScreen.Contains(center))
+                {
+                    // arrastou pra fora: solta onde ele largou
+                    string title = dockedSlot.TitleText;
+                    Native.SetOwner(hwnd, dockedSlot.OriginalOwner);
+                    dockedSlot.Docked = IntPtr.Zero;
+                    dockedSlot.OriginalOwner = IntPtr.Zero;
+                    dockedSlot.SetContent(SlotKind.Blank, "Espaço livre", "");
+                    SetStatus("Janela solta: " + title);
+                    SaveLayout();
+                }
+                else
+                {
+                    SlotControl under = SlotAtScreenPoint(center);
+                    if (under != null && under != dockedSlot && under.Kind == SlotKind.Blank)
+                    {
+                        dockedSlot.Docked = IntPtr.Zero;
+                        dockedSlot.SetContent(SlotKind.Blank, "Espaço livre", "");
+                        DockWindow(under, hwnd);
+                    }
+                    else PositionDocked(dockedSlot); // volta pro lugar certinho
+                    SaveLayout();
+                }
+                return;
+            }
+
+            if (!captureOnDrop) return;
+            if (!canvasScreen.Contains(center)) return;
+            if (Native.IsZoomed(hwnd)) return;
+            if ((Native.GetExStyle(hwnd) & Native.WS_EX_TOOLWINDOW) != 0) return;
+            string cls = Native.ClassOf(hwnd);
+            if (cls == "Shell_TrayWnd" || cls == "Progman" || cls == "WorkerW") return;
+            if (Native.TitleOf(hwnd).Trim().Length == 0) return;
+
+            SlotControl target = SlotAtScreenPoint(center);
+            if (target == null || target.Kind != SlotKind.Blank)
+                target = BestSlotFor(hwnd);
+            DockWindow(target, hwnd);
+            SaveLayout();
+        }
+
+        private SlotControl SlotAtScreenPoint(Point screenPoint)
+        {
+            Point p = canvas.PointToClient(screenPoint);
+            p.Offset(-canvas.AutoScrollPosition.X, -canvas.AutoScrollPosition.Y);
+            SlotControl found = null;
+            foreach (SlotControl s in slots)
+                if (s.Bounds.Contains(p)) found = s; // o ultimo e o de cima
+            return found;
+        }
+
+        // ---------- persistencia ----------
+        private static string Esc(string s)
+        {
+            if (s == null) return "";
+            return s.Replace("\\", "\\\\").Replace("\t", "\\t").Replace("\r", "").Replace("\n", "\\n");
+        }
+
+        private static string Unesc(string s)
+        {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < s.Length; i++)
+            {
+                if (s[i] == '\\' && i + 1 < s.Length)
+                {
+                    char n = s[++i];
+                    if (n == 't') sb.Append('\t');
+                    else if (n == 'n') sb.Append('\n');
+                    else sb.Append(n);
+                }
+                else sb.Append(s[i]);
+            }
+            return sb.ToString();
+        }
+
+        private void SaveLayout()
+        {
+            try
+            {
+                StringBuilder sb = new StringBuilder();
+                sb.AppendLine("mosaico\t" + Version);
+                Rectangle b = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+                sb.AppendLine("main\t" + b.X + "\t" + b.Y + "\t" + b.Width + "\t" + b.Height
+                    + "\t" + (captureOnDrop ? "1" : "0"));
+                foreach (SlotControl s in slots)
+                {
+                    sb.AppendLine("slot\t" + s.Kind + "\t" + s.Left + "\t" + s.Top + "\t"
+                        + s.Width + "\t" + s.Height + "\t" + Esc(s.TitleText) + "\t" + Esc(s.Content));
+                }
+                File.WriteAllText(LayoutPath, sb.ToString(), Encoding.UTF8);
+            }
+            catch { /* salvar nunca pode derrubar o app */ }
+        }
+
+        private bool LoadLayout()
+        {
+            try
+            {
+                if (!File.Exists(LayoutPath)) return false;
+                string[] lines = File.ReadAllLines(LayoutPath, Encoding.UTF8);
+                List<string[]> slotLines = new List<string[]>();
+                foreach (string line in lines)
+                {
+                    string[] parts = line.Split('\t');
+                    if (parts.Length >= 6 && parts[0] == "main")
+                    {
+                        int x, y, w, h;
+                        if (int.TryParse(parts[1], out x) && int.TryParse(parts[2], out y)
+                            && int.TryParse(parts[3], out w) && int.TryParse(parts[4], out h)
+                            && w >= 760 && h >= 520)
+                        {
+                            StartPosition = FormStartPosition.Manual;
+                            Bounds = new Rectangle(x, y, w, h);
+                        }
+                        captureOnDrop = parts[5] != "0";
+                        RefreshCaptureButton();
+                    }
+                    else if (parts.Length >= 8 && parts[0] == "slot") slotLines.Add(parts);
+                }
+                if (slotLines.Count == 0) return false;
+                foreach (string[] p in slotLines)
+                {
+                    int x, y, w, h;
+                    if (!int.TryParse(p[2], out x) || !int.TryParse(p[3], out y)
+                        || !int.TryParse(p[4], out w) || !int.TryParse(p[5], out h)) continue;
+                    SlotControl slot = AddSlot(new Rectangle(x, y, Math.Max(220, w), Math.Max(150, h)));
+                    SlotKind kind;
+                    try { kind = (SlotKind)Enum.Parse(typeof(SlotKind), p[1]); }
+                    catch { kind = SlotKind.Blank; }
+                    string title = Unesc(p[6]);
+                    string content = Unesc(p[7]);
+                    if (kind == SlotKind.Window)
+                    {
+                        // tenta reencaixar a janela com o mesmo titulo, se estiver aberta
+                        IntPtr found = IntPtr.Zero;
+                        foreach (KeyValuePair<IntPtr, string> win in ListOpenWindows())
+                            if (Native.TitleOf(win.Key).Trim() == content) { found = win.Key; break; }
+                        if (found != IntPtr.Zero) DockWindow(slot, found);
+                        else slot.SetContent(SlotKind.Blank, "Espaço livre", "");
+                    }
+                    else slot.SetContent(kind, title, content);
+                }
+                SelectSlot(slots.Count > 0 ? slots[0] : null);
+                SetStatus("Layout restaurado com " + slots.Count + " espaço(s).");
+                return true;
+            }
+            catch { return false; }
+        }
+    }
+}
