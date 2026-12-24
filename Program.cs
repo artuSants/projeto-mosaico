@@ -1,4 +1,4 @@
-// Mosaico v0.4.1 — organizador modular de janelas para Windows.
+// Mosaico v0.5.0 — organizador modular de janelas para Windows.
 // Espacos modulares (slots) que voce move e redimensiona arrastando as bordas.
 // Arraste para dentro: janelas de outros programas (soltando sobre o Mosaico),
 // arquivos, imagens, textos e links. Janelas encaixadas continuam sendo as
@@ -92,7 +92,7 @@ namespace Mosaico
 
     internal static class AppInfo
     {
-        public const string Version = "0.4.1";
+        public const string Version = "0.5.0";
         public const string Repo = "artuSants/projeto-mosaico";
     }
 
@@ -107,6 +107,7 @@ namespace Mosaico
         public delegate void WinEventProc(IntPtr hook, uint eventType, IntPtr hWnd,
             int idObject, int idChild, uint thread, uint time);
 
+        public const uint EVENT_SYSTEM_MOVESIZESTART = 0x000A;
         public const uint EVENT_SYSTEM_MOVESIZEEND = 0x000B;
         public const int GWLP_HWNDPARENT = -8;
         public const int GWL_EXSTYLE = -20;
@@ -356,9 +357,18 @@ namespace Mosaico
 
             DrawBody(g);
 
+            if (DropHover)
+            {
+                using (SolidBrush veil = new SolidBrush(Color.FromArgb(46, Theme.Accent)))
+                    g.FillRectangle(veil, BodyRect);
+                if (Kind == SlotKind.Blank)
+                    DrawCentered(g, BodyRect, "Solte para encaixar aqui",
+                        new Font("Segoe UI Semibold", 13f), Theme.Accent);
+            }
+
             using (GraphicsPath path = Theme.Rounded(full, 6))
-            using (Pen border = new Pen(DropHover ? Theme.Accent2 : Selected ? Theme.Accent : Theme.Border,
-                Selected || DropHover ? 2f : 1f))
+            using (Pen border = new Pen(DropHover || Selected ? Theme.Accent : Theme.Border,
+                DropHover ? 3f : Selected ? 2f : 1f))
                 g.DrawPath(border, path);
         }
 
@@ -875,6 +885,8 @@ namespace Mosaico
         private double[] colFractions;
         private double[] rowFractions;
         private bool loadingLayout;
+        private IntPtr draggingWindow;
+        private System.Windows.Forms.Timer dragTimer;
         private readonly System.Windows.Forms.Timer toolbarTimer;
         private readonly Label status;
         private readonly Button captureButton;
@@ -1024,9 +1036,12 @@ namespace Mosaico
             }
 
             // captura de janelas arrastadas (sem polling: hook do Windows)
-            hookProc = OnMoveSizeEnd;
-            hook = Native.SetWinEventHook(Native.EVENT_SYSTEM_MOVESIZEEND,
+            hookProc = OnWinEvent;
+            hook = Native.SetWinEventHook(Native.EVENT_SYSTEM_MOVESIZESTART,
                 Native.EVENT_SYSTEM_MOVESIZEEND, IntPtr.Zero, hookProc, 0, 0, 0);
+            dragTimer = new System.Windows.Forms.Timer();
+            dragTimer.Interval = 40;
+            dragTimer.Tick += delegate { UpdateDragIndicator(); };
 
             // vigia leve: so confere se janelas encaixadas ainda existem
             watchdog = new System.Windows.Forms.Timer();
@@ -1792,19 +1807,68 @@ namespace Mosaico
             }
         }
 
-        // Arrastou uma janela de verdade e soltou: encaixa, troca de espaco ou solta.
-        private void OnMoveSizeEnd(IntPtr hookHandle, uint eventType, IntPtr hwnd,
+        private void OnWinEvent(IntPtr hookHandle, uint eventType, IntPtr hwnd,
             int idObject, int idChild, uint thread, uint time)
         {
             if (hwnd == IntPtr.Zero || hwnd == Handle) return;
             if (WindowState == FormWindowState.Minimized || !Visible) return;
-            if (Native.GetAncestor(hwnd, 2) != hwnd) return;
+            hwnd = Native.GetAncestor(hwnd, 2); // janela raiz (WhatsApp/UWP incluso)
+            if (hwnd == IntPtr.Zero || hwnd == Handle) return;
+
+            if (eventType == Native.EVENT_SYSTEM_MOVESIZESTART)
+            {
+                draggingWindow = hwnd;
+                dragTimer.Start();
+                UpdateDragIndicator();
+                return;
+            }
+            draggingWindow = IntPtr.Zero;
+            dragTimer.Stop();
+            ClearDragIndicator();
+            OnMoveSizeEnd(hwnd);
+        }
+
+        // Durante o arrasto de uma janela externa, acende o espaco alvo
+        // (o que esta sob o mouse) pra deixar claro onde ela vai encaixar.
+        private void UpdateDragIndicator()
+        {
+            if (draggingWindow == IntPtr.Zero) return;
+            SlotControl target = null;
+            Rectangle canvasScreen = canvas.RectangleToScreen(canvas.ClientRectangle);
+            if (canvasScreen.Contains(Cursor.Position))
+            {
+                SlotControl under = SlotAtScreenPoint(Cursor.Position);
+                if (under != null && under.Kind == SlotKind.Blank
+                    && under.Docked != draggingWindow)
+                    target = under;
+            }
+            foreach (SlotControl s in slots)
+            {
+                bool hover = s == target;
+                if (s.DropHover != hover)
+                {
+                    s.DropHover = hover;
+                    s.Invalidate();
+                    s.Update();
+                }
+            }
+        }
+
+        private void ClearDragIndicator()
+        {
+            foreach (SlotControl s in slots)
+                if (s.DropHover) { s.DropHover = false; s.Invalidate(); }
+        }
+
+        // Arrastou uma janela de verdade e soltou: encaixa, troca de espaco ou solta.
+        // O alvo e onde esta o mouse ao soltar, nao o centro da janela.
+        private void OnMoveSizeEnd(IntPtr hwnd)
+        {
 
             SlotControl dockedSlot = null;
             foreach (SlotControl s in slots) if (s.Docked == hwnd) dockedSlot = s;
 
-            Rectangle winRect = Native.RectOf(hwnd);
-            Point center = new Point(winRect.X + winRect.Width / 2, winRect.Y + winRect.Height / 2);
+            Point center = Cursor.Position;
             Rectangle canvasScreen = canvas.RectangleToScreen(canvas.ClientRectangle);
 
             if (dockedSlot != null)
@@ -1835,13 +1899,24 @@ namespace Mosaico
                 return;
             }
 
-            if (!captureOnDrop) return;
             if (!canvasScreen.Contains(center)) return;
-            if (Native.IsZoomed(hwnd)) return;
-            if ((Native.GetExStyle(hwnd) & Native.WS_EX_TOOLWINDOW) != 0) return;
+            if (!captureOnDrop)
+            {
+                SetStatus("Não encaixei: o \"Capturar ao soltar\" está desligado na barra superior.");
+                return;
+            }
+            if ((Native.GetExStyle(hwnd) & Native.WS_EX_TOOLWINDOW) != 0)
+            {
+                SetStatus("Não encaixei: essa janela é uma janela auxiliar do Windows.");
+                return;
+            }
             string cls = Native.ClassOf(hwnd);
             if (cls == "Shell_TrayWnd" || cls == "Progman" || cls == "WorkerW") return;
-            if (Native.TitleOf(hwnd).Trim().Length == 0) return;
+            if (Native.TitleOf(hwnd).Trim().Length == 0)
+            {
+                SetStatus("Não encaixei: essa janela não tem título.");
+                return;
+            }
 
             SlotControl target = SlotAtScreenPoint(center);
             if (target == null || target.Kind != SlotKind.Blank)

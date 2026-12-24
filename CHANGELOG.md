@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.0 — 2026-12-24
+
+- Indicador de encaixe: ao arrastar uma janela de outro programa sobre o
+  Mosaico, o espaço alvo (o que está sob o mouse) acende com borda grossa,
+  véu azul e "Solte para encaixar aqui".
+- O alvo do encaixe agora é onde está o mouse ao soltar, não o centro da
+  janela — janela grande (ex.: WhatsApp) encaixa onde você mirou.
+- Janela maximizada não é mais recusada: é restaurada e encaixada.
+- Se o encaixe for recusado, a barra de status diz o motivo.
+
 ## 0.4.1 — 2026-12-24
 
 - Nova paleta azul: #A7C4FC, #ADB7C9, #6F7C96, #364563 e #111D33.
