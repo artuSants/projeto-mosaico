@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.0 — 2026-12-24
+
+- Modo Layout de verdade: aplicar um layout (2/3 colunas, grade 2×2,
+  empilhado) ativa o modo, e adicionar/remover espaços reajusta a grade
+  automaticamente. Botão "Modo: Livre/Layout" na barra alterna; no modo
+  livre os espaços se sobrepõem normalmente.
+- Divisória compartilhada no modo layout: arrastar a borda entre dois
+  espaços move os dois lados juntos, agarrando por qualquer lado, igual
+  ao ajuste de janelas do Windows. Arrastar um espaço sobre outro troca
+  os dois de lugar. Modo, colunas e proporções ficam salvos.
+- Correção do rastro de borda sobre a tela vizinha ao arrastar um espaço
+  por cima de outro.
+
 ## 0.3.0 — 2026-12-24
 
 - Menu superior recolhível: recolhe para uma tirinha de 4px e expande ao
