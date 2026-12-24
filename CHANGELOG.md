@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.0 — 2026-12-24
+
+- Sem scroll/tela infinita por enquanto: o canvas é a área visível da
+  janela, sem barra de rolagem, e os espaços ficam presos dentro dela
+  ao mover, redimensionar e ao diminuir a janela.
+- Botões + nas laterais do espaço selecionado: clicar cria um espaço
+  novo daquele lado, ocupando o espaço que sobra naquela direção. O +
+  só aparece se sobrarem pelo menos 240px (lados) ou 180px (cima/baixo);
+  encostado na borda da tela, o + daquele lado some. No modo layout o +
+  sempre aparece e a grade se redistribui.
+
 ## 0.5.0 — 2026-12-24
 
 - Indicador de encaixe: ao arrastar uma janela de outro programa sobre o
