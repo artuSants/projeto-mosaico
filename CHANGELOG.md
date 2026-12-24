@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.0 — 2026-12-24
+
+- Menu superior recolhível: recolhe para uma tirinha de 4px e expande ao
+  aproximar o mouse do topo da janela, devolvendo a tela toda aos espaços.
+  Botão "Fixar menu" mantém ele sempre visível (preferência salva).
+- Espaço vazio pode ser arrastado por qualquer parte dele, não só pelo
+  cabeçalho.
+- Trava de segurança: o cabeçalho de um espaço nunca fica escondido acima
+  da área visível do canvas.
+- Correção: a compensação da borda invisível agora tem limite, para o
+  Chrome não subir por cima do cabeçalho do espaço.
+
 ## 0.2.1 — 2026-12-24
 
 - Correção do rastro de borda ao arrastar/redimensionar um espaço: a área

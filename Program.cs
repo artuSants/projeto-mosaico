@@ -1,4 +1,4 @@
-// Mosaico v0.2.1 — organizador modular de janelas para Windows.
+// Mosaico v0.3.0 — organizador modular de janelas para Windows.
 // Espacos modulares (slots) que voce move e redimensiona arrastando as bordas.
 // Arraste para dentro: janelas de outros programas (soltando sobre o Mosaico),
 // arquivos, imagens, textos e links. Janelas encaixadas continuam sendo as
@@ -68,7 +68,7 @@ namespace Mosaico
 
     internal static class AppInfo
     {
-        public const string Version = "0.2.1";
+        public const string Version = "0.3.0";
         public const string Repo = "artuSants/projeto-mosaico";
     }
 
@@ -109,6 +109,7 @@ namespace Mosaico
         [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
         [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
         [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);
+        [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
         [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr hWnd);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
@@ -455,7 +456,7 @@ namespace Mosaico
             }
             int dir = EdgeAt(e.Location);
             if (dir != 0) { dragMode = DragMode.Resize; resizeDir = dir; }
-            else if (e.Y < HeaderH) dragMode = DragMode.Move;
+            else if (e.Y < HeaderH || Kind == SlotKind.Blank) dragMode = DragMode.Move;
             else return;
             dragStartScreen = PointToScreen(e.Location);
             dragStartBounds = Bounds;
@@ -468,7 +469,8 @@ namespace Mosaico
             if (dragMode == DragMode.None)
             {
                 int dir = EdgeAt(e.Location);
-                Cursor = dir != 0 ? CursorFor(dir) : (e.Y < HeaderH ? Cursors.SizeAll : Cursors.Default);
+                Cursor = dir != 0 ? CursorFor(dir)
+                    : (e.Y < HeaderH || Kind == SlotKind.Blank ? Cursors.SizeAll : Cursors.Default);
                 return;
             }
             Point now = PointToScreen(e.Location);
@@ -477,8 +479,16 @@ namespace Mosaico
             Rectangle b = dragStartBounds;
             if (dragMode == DragMode.Move)
             {
-                b.X = Math.Max(0, Snap(b.X + dx));
-                b.Y = Math.Max(0, Snap(b.Y + dy));
+                // Nunca esconde o cabecalho acima/esquerda da area visivel.
+                int minX = 0, minY = 0;
+                Panel parentPanel = Parent as Panel;
+                if (parentPanel != null)
+                {
+                    minX = -parentPanel.AutoScrollPosition.X;
+                    minY = -parentPanel.AutoScrollPosition.Y;
+                }
+                b.X = Math.Max(minX, Snap(b.X + dx));
+                b.Y = Math.Max(minY, Snap(b.Y + dy));
             }
             else
             {
@@ -816,6 +826,11 @@ namespace Mosaico
         private bool firstRun;
         private bool fullscreen;
         private FormWindowState stateBeforeFullscreen;
+        private bool menuPinned;
+        private bool toolbarExpanded = true;
+        private bool menuOpen;
+        private Button pinButton;
+        private readonly System.Windows.Forms.Timer toolbarTimer;
         private readonly Label status;
         private readonly Button captureButton;
         private readonly List<SlotControl> slots = new List<SlotControl>();
@@ -891,10 +906,21 @@ namespace Mosaico
                 SaveLayout();
                 SetStatus("Layout salvo.");
             });
-            AddToolbarButton(toolbar, x, "🔄 Atualizações", delegate
+            x = AddToolbarButton(toolbar, x, "🔄 Atualizações", delegate
             {
                 UpdateChecker.Check(this, status, true, PrepareForUpdate);
             });
+            AddToolbarButton(toolbar, x, "", delegate
+            {
+                menuPinned = !menuPinned;
+                RefreshPinButton();
+                SetToolbarExpanded(true);
+                SetStatus(menuPinned
+                    ? "Menu fixado no topo."
+                    : "Menu recolhível: aproxime o mouse do topo para expandir.");
+                SaveLayout();
+            }, out pinButton);
+            RefreshPinButton();
             RefreshCaptureButton();
 
             // barra de status / dicas
@@ -956,6 +982,13 @@ namespace Mosaico
             watchdog.Interval = 700;
             watchdog.Tick += delegate { WatchDocked(); };
             watchdog.Start();
+
+            // Menu recolhivel: expande ao aproximar o mouse do topo e recolhe
+            // ao afastar, devolvendo a tela toda pros espacos.
+            toolbarTimer = new System.Windows.Forms.Timer();
+            toolbarTimer.Interval = 120;
+            toolbarTimer.Tick += delegate { ToolbarAutoHideTick(); };
+            toolbarTimer.Start();
 
             Move += delegate { SyncAllDocked(); };
             Resize += delegate { SyncAllDocked(); };
@@ -1042,6 +1075,45 @@ namespace Mosaico
             else if (e.KeyCode == Keys.Escape && fullscreen) { ToggleFullscreen(); e.Handled = true; }
         }
 
+        private void RefreshPinButton()
+        {
+            if (pinButton == null) return;
+            pinButton.Text = (menuPinned ? "● " : "○ ") + "Fixar menu";
+            pinButton.ForeColor = menuPinned ? Theme.Accent : Theme.Muted;
+        }
+
+        private void SetToolbarExpanded(bool expanded)
+        {
+            if (fullscreen || toolbarExpanded == expanded) return;
+            toolbarExpanded = expanded;
+            toolbar.Height = expanded ? 30 : 4;
+            toolbar.BackColor = expanded ? Theme.Bg : Theme.Accent;
+            foreach (Control c in toolbar.Controls) c.Visible = expanded;
+            SyncAllDocked();
+        }
+
+        private void ToolbarAutoHideTick()
+        {
+            if (fullscreen || menuOpen || WindowState == FormWindowState.Minimized) return;
+            if (menuPinned) { SetToolbarExpanded(true); return; }
+            Point p = PointToClient(Cursor.Position);
+            bool inside = p.X >= 0 && p.X < ClientSize.Width && p.Y >= 0 && p.Y < ClientSize.Height;
+            if (!toolbarExpanded)
+            {
+                if (!inside || p.Y > 6) return;
+                IntPtr fg = Native.GetForegroundWindow();
+                bool relevant = fg == Handle;
+                if (!relevant)
+                    foreach (SlotControl s in slots)
+                        if (s.Docked != IntPtr.Zero && s.Docked == fg) relevant = true;
+                if (relevant) SetToolbarExpanded(true);
+            }
+            else if (!inside || p.Y > 46)
+            {
+                SetToolbarExpanded(false);
+            }
+        }
+
         private void ToggleFullscreen()
         {
             fullscreen = !fullscreen;
@@ -1059,6 +1131,10 @@ namespace Mosaico
                 toolbar.Visible = true;
                 status.Visible = true;
                 WindowState = stateBeforeFullscreen;
+                toolbarExpanded = true;
+                toolbar.Height = 30;
+                toolbar.BackColor = Theme.Bg;
+                foreach (Control c in toolbar.Controls) c.Visible = true;
             }
             SyncAllDocked();
         }
@@ -1293,6 +1369,8 @@ namespace Mosaico
                 item.Click += delegate { DockIntoBestSlot(hwnd); };
                 menu.Items.Add(item);
             }
+            menu.Opening += delegate { menuOpen = true; };
+            menu.Closed += delegate { menuOpen = false; };
             menu.Show(anchor, new Point(0, anchor.Height + 4));
         }
 
@@ -1319,6 +1397,8 @@ namespace Mosaico
                 SaveLayout();
             };
             menu.Items.Add(max);
+            menu.Opening += delegate { menuOpen = true; };
+            menu.Closed += delegate { menuOpen = false; };
             menu.Show(anchor, new Point(0, anchor.Height + 4));
         }
 
@@ -1438,10 +1518,10 @@ namespace Mosaico
             // visivel da janela, nao o retangulo bruto do Windows.
             Rectangle rect = Native.RectOf(slot.Docked);
             Rectangle frame = Native.FrameBoundsOf(slot.Docked);
-            int dx = frame.X - rect.X;
-            int dy = frame.Y - rect.Y;
-            int extraW = rect.Width - frame.Width;
-            int extraH = rect.Height - frame.Height;
+            int dx = Math.Max(0, Math.Min(16, frame.X - rect.X));
+            int dy = Math.Max(0, Math.Min(16, frame.Y - rect.Y));
+            int extraW = Math.Max(0, Math.Min(32, rect.Width - frame.Width));
+            int extraH = Math.Max(0, Math.Min(32, rect.Height - frame.Height));
             Native.SetWindowPos(slot.Docked, Native.HWND_TOP,
                 screen.X - dx, screen.Y - dy,
                 body.Width + extraW, body.Height + extraH,
@@ -1605,7 +1685,7 @@ namespace Mosaico
                 sb.AppendLine("mosaico\t" + Version);
                 Rectangle b = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
                 sb.AppendLine("main\t" + b.X + "\t" + b.Y + "\t" + b.Width + "\t" + b.Height
-                    + "\t" + (captureOnDrop ? "1" : "0"));
+                    + "\t" + (captureOnDrop ? "1" : "0") + "\t" + (menuPinned ? "1" : "0"));
                 foreach (SlotControl s in slots)
                 {
                     sb.AppendLine("slot\t" + s.Kind + "\t" + s.Left + "\t" + s.Top + "\t"
@@ -1639,6 +1719,11 @@ namespace Mosaico
                         }
                         captureOnDrop = parts[5] != "0";
                         RefreshCaptureButton();
+                        if (parts.Length >= 7)
+                        {
+                            menuPinned = parts[6] == "1";
+                            RefreshPinButton();
+                        }
                     }
                     else if (parts.Length >= 8 && parts[0] == "slot") slotLines.Add(parts);
                 }

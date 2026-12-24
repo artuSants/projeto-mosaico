@@ -21,6 +21,9 @@ arrastando as bordas.
 ## Espaços modulares
 
 - **+ Espaço** (ou `Ctrl+N`, ou duplo clique no fundo) cria um espaço em branco novo.
+  O menu superior recolhe sozinho para uma tirinha e expande ao aproximar o
+  mouse do topo (botão **Fixar menu** mantém ele visível). Espaço vazio
+  arrasta por qualquer parte dele.
 - Arraste o **cabeçalho** pra mover, arraste **qualquer borda ou canto** pra
   redimensionar (com encaixe em grade de 8px).
 - **Layouts** organiza tudo em 2/3 colunas, grade 2×2 ou empilhado.
