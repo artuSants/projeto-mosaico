@@ -21,6 +21,8 @@ arrastando as bordas.
 ## Espaços modulares
 
 - **+ Espaço** (ou `Ctrl+N`, ou duplo clique no fundo) cria um espaço em branco novo.
+  Com um espaço selecionado, os botões **+** nas laterais criam um espaço novo
+  daquele lado, ocupando o que sobra naquela direção (só aparecem se couber).
   O menu superior recolhe sozinho para uma tirinha e expande ao aproximar o
   mouse do topo (botão **Fixar menu** mantém ele visível). Espaço vazio
   arrasta por qualquer parte dele.

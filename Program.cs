@@ -1,4 +1,4 @@
-// Mosaico v0.5.0 — organizador modular de janelas para Windows.
+// Mosaico v0.6.0 — organizador modular de janelas para Windows.
 // Espacos modulares (slots) que voce move e redimensiona arrastando as bordas.
 // Arraste para dentro: janelas de outros programas (soltando sobre o Mosaico),
 // arquivos, imagens, textos e links. Janelas encaixadas continuam sendo as
@@ -92,7 +92,7 @@ namespace Mosaico
 
     internal static class AppInfo
     {
-        public const string Version = "0.5.0";
+        public const string Version = "0.6.0";
         public const string Repo = "artuSants/projeto-mosaico";
     }
 
@@ -515,21 +515,24 @@ namespace Mosaico
             Rectangle b = dragStartBounds;
             if (dragMode == DragMode.Move)
             {
-                // Nunca esconde o cabecalho acima/esquerda da area visivel.
-                int minX = 0, minY = 0;
-                Panel parentPanel = Parent as Panel;
-                if (parentPanel != null)
-                {
-                    minX = -parentPanel.AutoScrollPosition.X;
-                    minY = -parentPanel.AutoScrollPosition.Y;
-                }
-                b.X = Math.Max(minX, Snap(b.X + dx));
-                b.Y = Math.Max(minY, Snap(b.Y + dy));
+                // Preso dentro da area visivel do canvas (sem scroll infinito).
+                int maxX = Parent != null ? Math.Max(0, Parent.ClientSize.Width - b.Width) : int.MaxValue;
+                int maxY = Parent != null ? Math.Max(0, Parent.ClientSize.Height - b.Height) : int.MaxValue;
+                b.X = Math.Max(0, Math.Min(maxX, Snap(b.X + dx)));
+                b.Y = Math.Max(0, Math.Min(maxY, Snap(b.Y + dy)));
             }
             else
             {
-                if ((resizeDir & 2) != 0) b.Width = Math.Max(MinW, Snap(b.Width + dx));
-                if ((resizeDir & 8) != 0) b.Height = Math.Max(MinH, Snap(b.Height + dy));
+                if ((resizeDir & 2) != 0)
+                {
+                    b.Width = Math.Max(MinW, Snap(b.Width + dx));
+                    if (Parent != null) b.Width = Math.Min(b.Width, Parent.ClientSize.Width - b.X);
+                }
+                if ((resizeDir & 8) != 0)
+                {
+                    b.Height = Math.Max(MinH, Snap(b.Height + dy));
+                    if (Parent != null) b.Height = Math.Min(b.Height, Parent.ClientSize.Height - b.Y);
+                }
                 if ((resizeDir & 1) != 0)
                 {
                     int right = b.Right;
@@ -867,6 +870,42 @@ namespace Mosaico
         }
     }
 
+    internal class PlusButton : Control
+    {
+        public int Side; // 0=esquerda 1=direita 2=cima 3=baixo
+        private bool hover;
+
+        public PlusButton(int side)
+        {
+            Side = side;
+            Size = new Size(24, 24);
+            Cursor = Cursors.Hand;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
+                | ControlStyles.UserPaint | ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); }
+        protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Rectangle circle = new Rectangle(1, 1, Width - 3, Height - 3);
+            using (SolidBrush fill = new SolidBrush(hover ? Theme.Accent : Theme.SlotHeader))
+                g.FillEllipse(fill, circle);
+            using (Pen ring = new Pen(Theme.Accent, 1.6f))
+                g.DrawEllipse(ring, circle);
+            using (Pen plus = new Pen(hover ? Theme.CanvasBg : Theme.Accent, 2.2f))
+            {
+                int cx = Width / 2, cy = Height / 2, arm = 5;
+                g.DrawLine(plus, cx - arm, cy, cx + arm, cy);
+                g.DrawLine(plus, cx, cy - arm, cx, cy + arm);
+            }
+        }
+    }
+
     internal class MainForm : Form
     {
         private const string Version = AppInfo.Version;
@@ -886,6 +925,7 @@ namespace Mosaico
         private double[] rowFractions;
         private bool loadingLayout;
         private IntPtr draggingWindow;
+        private readonly PlusButton[] plusButtons = new PlusButton[4];
         private System.Windows.Forms.Timer dragTimer;
         private readonly System.Windows.Forms.Timer toolbarTimer;
         private readonly Label status;
@@ -1001,12 +1041,11 @@ namespace Mosaico
             canvas = new CanvasPanel();
             canvas.Dock = DockStyle.Fill;
             canvas.BackColor = Theme.CanvasBg;
-            canvas.AutoScroll = true;
+            canvas.AutoScroll = false; // area fixa, sem tela infinita por enquanto
             canvas.AllowDrop = true;
             canvas.DoubleClick += delegate
             {
                 Point p = canvas.PointToClient(Cursor.Position);
-                p.Offset(-canvas.AutoScrollPosition.X, -canvas.AutoScrollPosition.Y);
                 AddSlot(new Rectangle(Math.Max(8, p.X - 210), Math.Max(8, p.Y - 18), 420, 300));
                 SaveLayout();
             };
@@ -1018,11 +1057,21 @@ namespace Mosaico
             canvas.DragDrop += delegate(object s, DragEventArgs e)
             {
                 Point p = canvas.PointToClient(new Point(e.X, e.Y));
-                p.Offset(-canvas.AutoScrollPosition.X, -canvas.AutoScrollPosition.Y);
                 ProcessDrop(null, e.Data, p);
             };
             canvas.Paint += PaintCanvasGrid;
             Controls.Add(canvas);
+            for (int i = 0; i < 4; i++)
+            {
+                PlusButton pb = new PlusButton(i);
+                pb.Visible = false;
+                pb.Click += delegate(object sender, EventArgs e)
+                {
+                    AddSlotAdjacent(((PlusButton)sender).Side);
+                };
+                plusButtons[i] = pb;
+                canvas.Controls.Add(pb);
+            }
             canvas.BringToFront();
             toolbar.BringToFront();
             status.BringToFront();
@@ -1060,7 +1109,7 @@ namespace Mosaico
             Resize += delegate
             {
                 if (layoutMode) ApplyGridInternal();
-                else SyncAllDocked();
+                else { ClampSlotsToCanvas(); SyncAllDocked(); }
             };
             Activated += delegate { RaiseDocked(); };
             FormClosing += delegate
@@ -1073,7 +1122,9 @@ namespace Mosaico
             Shown += delegate
             {
                 if (firstRun) { layoutCols = 2; ApplyGridInternal(); }
+                if (!layoutMode) ClampSlotsToCanvas();
                 SyncAllDocked();
+                UpdatePlusButtons();
                 // Ao abrir: verifica em segundo plano e so pergunta se houver versao nova.
                 UpdateChecker.Check(this, status, false, PrepareForUpdate);
             };
@@ -1114,8 +1165,8 @@ namespace Mosaico
         private void PaintCanvasGrid(object sender, PaintEventArgs e)
         {
             Rectangle clip = e.ClipRectangle;
-            int ox = canvas.AutoScrollPosition.X % 32;
-            int oy = canvas.AutoScrollPosition.Y % 32;
+            int ox = 0;
+            int oy = 0;
             int startX = ox + Math.Max(0, (clip.Left - ox) / 32) * 32;
             int startY = oy + Math.Max(0, (clip.Top - oy) / 32) * 32;
             using (SolidBrush dot = new SolidBrush(Theme.SlotHeader))
@@ -1160,7 +1211,7 @@ namespace Mosaico
             toolbar.BackColor = expanded ? Theme.Bg : Theme.Accent;
             foreach (Control c in toolbar.Controls) c.Visible = expanded;
             if (layoutMode) ApplyGridInternal();
-            else SyncAllDocked();
+            else { ClampSlotsToCanvas(); SyncAllDocked(); }
         }
 
         private void ToolbarAutoHideTick()
@@ -1289,17 +1340,102 @@ namespace Mosaico
                 if (s.Selected != now) { s.Selected = now; s.Invalidate(); }
             }
             if (slot != null) slot.BringToFront();
+            UpdatePlusButtons();
+        }
+
+        private const int MinNewSlotW = 240;
+        private const int MinNewSlotH = 180;
+
+        private void UpdatePlusButtons()
+        {
+            if (plusButtons[0] == null) return;
+            SlotControl s = selected;
+            bool show = s != null && Visible && WindowState != FormWindowState.Minimized;
+            int gap = 4;
+            bool[] allowed = new bool[4];
+            if (show)
+            {
+                if (layoutMode)
+                {
+                    allowed[0] = allowed[1] = allowed[2] = allowed[3] = true;
+                }
+                else
+                {
+                    allowed[0] = s.Left - gap * 2 >= MinNewSlotW;
+                    allowed[1] = canvas.ClientSize.Width - s.Right - gap * 2 >= MinNewSlotW;
+                    allowed[2] = s.Top - gap * 2 >= MinNewSlotH;
+                    allowed[3] = canvas.ClientSize.Height - s.Bottom - gap * 2 >= MinNewSlotH;
+                }
+            }
+            Point[] centers = show ? new Point[]
+            {
+                new Point(s.Left, s.Top + s.Height / 2),
+                new Point(s.Right, s.Top + s.Height / 2),
+                new Point(s.Left + s.Width / 2, s.Top),
+                new Point(s.Left + s.Width / 2, s.Bottom)
+            } : new Point[4];
+            for (int i = 0; i < 4; i++)
+            {
+                PlusButton pb = plusButtons[i];
+                pb.Visible = show && allowed[i];
+                if (pb.Visible)
+                {
+                    pb.Location = new Point(centers[i].X - pb.Width / 2, centers[i].Y - pb.Height / 2);
+                    pb.BringToFront();
+                }
+            }
+        }
+
+        private void AddSlotAdjacent(int side)
+        {
+            SlotControl s = selected;
+            if (s == null) return;
+            int gap = 4;
+            Rectangle bounds;
+            if (side == 1)
+                bounds = new Rectangle(s.Right + gap, s.Top,
+                    canvas.ClientSize.Width - s.Right - gap * 2, s.Height);
+            else if (side == 0)
+                bounds = new Rectangle(gap, s.Top, s.Left - gap * 2, s.Height);
+            else if (side == 3)
+                bounds = new Rectangle(s.Left, s.Bottom + gap,
+                    s.Width, canvas.ClientSize.Height - s.Bottom - gap * 2);
+            else
+                bounds = new Rectangle(s.Left, gap, s.Width, s.Top - gap * 2);
+            if (!layoutMode && (bounds.Width < 120 || bounds.Height < 90)) return;
+            if (layoutMode) bounds = new Rectangle(s.Left, s.Top, 420, 300);
+            int insertAt = slots.IndexOf(s) + (side == 1 || side == 3 ? 1 : 0);
+            SlotControl created = AddSlot(bounds);
+            slots.Remove(created);
+            slots.Insert(Math.Min(insertAt, slots.Count), created);
+            if (layoutMode) ApplyGridInternal();
+            SelectSlot(created);
+            SaveLayout();
+            SetStatus("Espaço novo criado ao lado. Arraste uma janela pra ele ou use Janelas abertas.");
         }
 
         private void UpdateScrollArea()
         {
-            int maxX = 0, maxY = 0;
+            // Sem scroll: so mantem os botoes + do espaco selecionado no lugar.
+            UpdatePlusButtons();
+        }
+
+        private void ClampSlotsToCanvas()
+        {
+            if (canvas.ClientSize.Width < 100) return;
             foreach (SlotControl s in slots)
             {
-                maxX = Math.Max(maxX, s.Right + 4);
-                maxY = Math.Max(maxY, s.Bottom + 4);
+                int w = Math.Min(s.Width, canvas.ClientSize.Width);
+                int h = Math.Min(s.Height, canvas.ClientSize.Height);
+                int x = Math.Max(0, Math.Min(s.Left, canvas.ClientSize.Width - w));
+                int y = Math.Max(0, Math.Min(s.Top, canvas.ClientSize.Height - h));
+                if (s.Bounds != new Rectangle(x, y, w, h))
+                {
+                    s.Bounds = new Rectangle(x, y, w, h);
+                    PositionDocked(s);
+                }
             }
-            canvas.AutoScrollMinSize = new Size(maxX, maxY);
+            UpdatePlusButtons();
         }
 
         private void RenameSlot(SlotControl slot)
@@ -1605,6 +1741,7 @@ namespace Mosaico
             }
             UpdateScrollArea();
         }
+
 
         // Divisoria compartilhada: arrastar a borda entre dois espacos move
         // os dois lados juntos, agarrando por qualquer um dos lados.
@@ -1928,7 +2065,6 @@ namespace Mosaico
         private SlotControl SlotAtScreenPoint(Point screenPoint)
         {
             Point p = canvas.PointToClient(screenPoint);
-            p.Offset(-canvas.AutoScrollPosition.X, -canvas.AutoScrollPosition.Y);
             SlotControl found = null;
             foreach (SlotControl s in slots)
                 if (s.Bounds.Contains(p)) found = s; // o ultimo e o de cima
