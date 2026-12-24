@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.0 — 2026-12-24
+
+- Atualizações automáticas: ao abrir, o app verifica a release mais nova no
+  GitHub e pergunta se quer baixar; confirmando, baixa o `Mosaico.exe`,
+  se substitui e reabre já atualizado (salvando o layout e soltando as
+  janelas encaixadas antes, pra reencaixar ao voltar).
+- Botão 🔄 Atualizações na barra superior para verificar manualmente.
+- Workflow de release automático: cada versão nova na `main` gera a
+  release com o `Mosaico.exe` compilado.
+
 ## 0.0.1 — 2026-12-24
 
 Primeira versão do Mosaico, organizador modular de janelas:

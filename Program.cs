@@ -1,4 +1,4 @@
-// Mosaico v0.0.1 — organizador modular de janelas para Windows.
+// Mosaico v0.1.0 — organizador modular de janelas para Windows.
 // Espacos modulares (slots) que voce move e redimensiona arrastando as bordas.
 // Arraste para dentro: janelas de outros programas (soltando sobre o Mosaico),
 // arquivos, imagens, textos e links. Janelas encaixadas continuam sendo as
@@ -11,8 +11,11 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
+using System.Net;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
 using System.Windows.Forms;
 
 namespace Mosaico
@@ -23,6 +26,8 @@ namespace Mosaico
         private static void Main()
         {
             Native.SetProcessDPIAware();
+            // GitHub exige TLS 1.2+; o padrao antigo do .NET Framework pode falhar.
+            try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; } catch { }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.Run(new MainForm());
@@ -56,6 +61,12 @@ namespace Mosaico
             p.CloseFigure();
             return p;
         }
+    }
+
+    internal static class AppInfo
+    {
+        public const string Version = "0.1.0";
+        public const string Repo = "artuSants/projeto-mosaico";
     }
 
     internal enum SlotKind { Blank, Window, Image, Note, File, Link }
@@ -565,9 +576,199 @@ namespace Mosaico
         }
     }
 
+    // Atualizacao automatica: ao abrir, consulta a release mais nova no GitHub
+    // e pergunta se quer baixar. Confirmando, baixa o Mosaico.exe dela,
+    // substitui o executavel atual e reabre o app ja atualizado.
+    internal static class UpdateChecker
+    {
+        private static bool checking;
+
+        public static void Check(Form owner, Label status, bool manual, Action beforeExit)
+        {
+            if (checking)
+            {
+                if (manual && status != null) status.Text = "Já estou verificando atualizações...";
+                return;
+            }
+            checking = true;
+            if (manual && status != null) status.Text = "Verificando atualizações...";
+            Thread thread = new Thread(new ThreadStart(delegate
+            {
+                string latestTag = null;
+                string downloadUrl = null;
+                string error = null;
+                try
+                {
+                    using (WebClient client = new WebClient())
+                    {
+                        client.Headers.Add("User-Agent", "Mosaico/" + AppInfo.Version);
+                        client.Headers.Add("Accept", "application/vnd.github+json");
+                        string json = client.DownloadString(
+                            "https://api.github.com/repos/" + AppInfo.Repo + "/releases/latest");
+                        Match tag = Regex.Match(json, "\"tag_name\"\\s*:\\s*\"([^\"]+)\"");
+                        if (tag.Success) latestTag = tag.Groups[1].Value;
+                        foreach (Match m in Regex.Matches(json, "\"browser_download_url\"\\s*:\\s*\"([^\"]+)\""))
+                        {
+                            string url = m.Groups[1].Value;
+                            if (url.EndsWith("/Mosaico.exe", StringComparison.OrdinalIgnoreCase)
+                                && url.StartsWith("https://github.com/" + AppInfo.Repo + "/releases/",
+                                    StringComparison.OrdinalIgnoreCase))
+                                downloadUrl = url;
+                        }
+                    }
+                }
+                catch (Exception ex) { error = ex.Message; }
+                checking = false;
+                if (owner == null || owner.IsDisposed) return;
+                try
+                {
+                    owner.BeginInvoke(new MethodInvoker(delegate
+                    {
+                        HandleResult(owner, status, manual, beforeExit, latestTag, downloadUrl, error);
+                    }));
+                }
+                catch { }
+            }));
+            thread.IsBackground = true;
+            thread.Start();
+        }
+
+        private static void HandleResult(Form owner, Label status, bool manual, Action beforeExit,
+            string latestTag, string downloadUrl, string error)
+        {
+            if (error != null || latestTag == null)
+            {
+                if (manual && status != null)
+                    status.Text = "Não consegui verificar atualizações agora (sem internet ou sem release publicada).";
+                return;
+            }
+            Version current, latest;
+            if (!Version.TryParse(AppInfo.Version, out current)
+                || !Version.TryParse(latestTag.TrimStart('v', 'V'), out latest))
+                return;
+            if (latest <= current)
+            {
+                if (manual && status != null)
+                    status.Text = "Você já está na versão mais nova (v" + AppInfo.Version + ").";
+                return;
+            }
+            if (downloadUrl == null)
+            {
+                if (status != null)
+                    status.Text = "Nova versão " + latestTag + " disponível, mas sem o Mosaico.exe na release.";
+                return;
+            }
+            DialogResult answer = MessageBox.Show(owner,
+                "Nova versão " + latestTag + " disponível (você está na v" + AppInfo.Version + ").\r\n\r\n"
+                + "Baixar e atualizar agora? O app baixa a versão nova, se substitui e reabre sozinho, "
+                + "com seu layout e janelas encaixadas de volta.",
+                "Atualização disponível", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+            if (answer != DialogResult.Yes)
+            {
+                if (status != null)
+                    status.Text = "Nova versão " + latestTag + " disponível. Atualize pelo botão 🔄 quando quiser.";
+                return;
+            }
+            DownloadAndRestart(owner, status, beforeExit, downloadUrl);
+        }
+
+        private static void DownloadAndRestart(Form owner, Label status, Action beforeExit, string downloadUrl)
+        {
+            if (status != null) status.Text = "Baixando a atualização...";
+            string tempExe = Path.Combine(Path.GetTempPath(), "mosaico-novo.exe");
+            Thread thread = new Thread(new ThreadStart(delegate
+            {
+                string error = null;
+                try
+                {
+                    using (WebClient client = new WebClient())
+                    {
+                        client.Headers.Add("User-Agent", "Mosaico/" + AppInfo.Version);
+                        client.DownloadFile(downloadUrl, tempExe);
+                    }
+                    if (!File.Exists(tempExe) || new FileInfo(tempExe).Length < 10000)
+                        error = "O arquivo baixado veio incompleto.";
+                    else
+                    {
+                        using (FileStream fs = File.OpenRead(tempExe))
+                        {
+                            if (fs.ReadByte() != 'M' || fs.ReadByte() != 'Z')
+                                error = "O arquivo baixado não é um executável válido.";
+                        }
+                    }
+                }
+                catch (Exception ex) { error = ex.Message; }
+                if (owner == null || owner.IsDisposed) return;
+                try
+                {
+                    owner.BeginInvoke(new MethodInvoker(delegate
+                    {
+                        if (error != null)
+                        {
+                            if (status != null) status.Text = "A atualização falhou: " + error;
+                            MessageBox.Show(owner, "Não consegui baixar a atualização.\r\n\r\n" + error,
+                                "Atualização", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                            return;
+                        }
+                        try { StartUpdater(tempExe, beforeExit); }
+                        catch (Exception ex)
+                        {
+                            if (status != null) status.Text = "A atualização falhou: " + ex.Message;
+                            MessageBox.Show(owner, "Não consegui iniciar a atualização.\r\n\r\n" + ex.Message,
+                                "Atualização", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        }
+                    }));
+                }
+                catch { }
+            }));
+            thread.IsBackground = true;
+            thread.Start();
+        }
+
+        private static void StartUpdater(string tempExe, Action beforeExit)
+        {
+            string currentExe = Application.ExecutablePath;
+            string batPath = Path.Combine(Path.GetTempPath(), "mosaico-atualizar.bat");
+            string logPath = Path.Combine(Path.GetTempPath(), "mosaico-update.log");
+            string[] lines = new string[]
+            {
+                "@echo off",
+                "title Mosaico - atualizando",
+                "echo Atualizando o Mosaico, um instante...",
+                "echo [%date% %time%] atualizador iniciado > \"" + logPath + "\"",
+                "set /a tentativas=0",
+                ":esperar",
+                "ping -n 2 127.0.0.1 >nul",
+                "copy /y \"" + tempExe + "\" \"" + currentExe + "\" >nul 2>>\"" + logPath + "\"",
+                "if not errorlevel 1 goto pronto",
+                "set /a tentativas+=1",
+                "echo tentativa %tentativas% falhou >> \"" + logPath + "\"",
+                "if %tentativas% GEQ 60 goto falhou",
+                "goto esperar",
+                ":falhou",
+                "echo [%date% %time%] nao consegui substituir o exe >> \"" + logPath + "\"",
+                "echo Nao consegui atualizar automaticamente. Baixe a versao nova no GitHub:",
+                "echo https://github.com/" + AppInfo.Repo + "/releases/latest",
+                "pause",
+                "exit",
+                ":pronto",
+                "echo [%date% %time%] exe substituido, reabrindo >> \"" + logPath + "\"",
+                "start \"\" \"" + currentExe + "\"",
+                "del \"" + tempExe + "\" >nul 2>nul",
+                "del \"%~f0\" >nul 2>nul"
+            };
+            File.WriteAllText(batPath, string.Join("\r\n", lines), Encoding.Default);
+            if (beforeExit != null) beforeExit();
+            ProcessStartInfo info = new ProcessStartInfo(batPath);
+            info.WindowStyle = ProcessWindowStyle.Minimized;
+            Process.Start(info);
+            Environment.Exit(0);
+        }
+    }
+
     internal class MainForm : Form
     {
-        private const string Version = "0.0.1";
+        private const string Version = AppInfo.Version;
         private readonly Panel canvas;
         private readonly Label status;
         private readonly Button captureButton;
@@ -576,7 +777,7 @@ namespace Mosaico
         private bool captureOnDrop = true;
         private Native.WinEventProc hookProc;
         private IntPtr hook = IntPtr.Zero;
-        private readonly Timer watchdog;
+        private readonly System.Windows.Forms.Timer watchdog;
 
         private static string DataDir
         {
@@ -638,10 +839,14 @@ namespace Mosaico
                 SaveLayout();
             }, out captureButton);
             x = AddToolbarButton(toolbar, x, "Soltar tudo", delegate { ReleaseAll(true); });
-            AddToolbarButton(toolbar, x, "Salvar layout", delegate
+            x = AddToolbarButton(toolbar, x, "Salvar layout", delegate
             {
                 SaveLayout();
                 SetStatus("Layout salvo.");
+            });
+            AddToolbarButton(toolbar, x, "🔄 Atualizações", delegate
+            {
+                UpdateChecker.Check(this, status, true, PrepareForUpdate);
             });
             RefreshCaptureButton();
 
@@ -699,7 +904,7 @@ namespace Mosaico
                 Native.EVENT_SYSTEM_MOVESIZEEND, IntPtr.Zero, hookProc, 0, 0, 0);
 
             // vigia leve: so confere se janelas encaixadas ainda existem
-            watchdog = new Timer();
+            watchdog = new System.Windows.Forms.Timer();
             watchdog.Interval = 700;
             watchdog.Tick += delegate { WatchDocked(); };
             watchdog.Start();
@@ -714,6 +919,11 @@ namespace Mosaico
                 if (hook != IntPtr.Zero) Native.UnhookWinEvent(hook);
             };
             KeyDown += OnKeyDown;
+            Shown += delegate
+            {
+                // Ao abrir: verifica em segundo plano e so pergunta se houver versao nova.
+                UpdateChecker.Check(this, status, false, PrepareForUpdate);
+            };
         }
 
         private int AddToolbarButton(Panel toolbar, int x, string text, EventHandler onClick)
@@ -757,6 +967,15 @@ namespace Mosaico
                     for (int gy = oy; gy < canvas.ClientSize.Height; gy += 24)
                         e.Graphics.FillRectangle(dot, gx, gy, 2, 2);
             }
+        }
+
+        // Antes de se substituir pela versao nova: salva o layout (com as
+        // janelas encaixadas) e solta as janelas de verdade, pra nenhuma ficar
+        // orfa. Ao reabrir, o layout restaurado reencaixa pelo titulo.
+        private void PrepareForUpdate()
+        {
+            SaveLayout();
+            foreach (SlotControl s in slots) Undock(s, true);
         }
 
         private void OnKeyDown(object sender, KeyEventArgs e)
