@@ -25,7 +25,8 @@ arrastando as bordas.
   redimensionar (com encaixe em grade de 8px).
 - **Layouts** organiza tudo em 2/3 colunas, grade 2×2 ou empilhado.
 - Duplo clique numa nota edita; duplo clique no cabeçalho renomeia;
-  `Delete` apaga o espaço selecionado; `F2` renomeia.
+  `Delete` apaga o espaço selecionado; `F2` renomeia;
+  `F11` alterna tela cheia sem barras (sai com `Esc`).
 - O layout é salvo automaticamente em `%AppData%\Mosaico\layout.txt` e
   restaurado ao abrir — inclusive reencaixando janelas com o mesmo título
   que estiverem abertas.

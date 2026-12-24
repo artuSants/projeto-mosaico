@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.0 — 2026-12-24
+
+- Janelas encaixadas sem quebra: compensa a borda invisível do Windows
+  (o retângulo visível preenche o espaço exato), DPI por monitor para
+  escalas de tela, e o espaço cresce sozinho até o tamanho mínimo do app
+  em vez de a janela vazar pra fora.
+- Visual minimalista para aproveitar o monitor: barra superior fina estilo
+  VS Code (só texto), cabeçalho dos espaços de 24px, divisões e vãos mínimos
+  (2–4px), app abrindo maximizado e F11 para tela cheia sem barras.
+- Correção: arrastar sobre vários espaços não marca mais todos como
+  selecionados; canvas com double buffering (sem rastro ao mover).
+
 ## 0.1.0 — 2026-12-24
 
 - Atualizações automáticas: ao abrir, o app verifica a release mais nova no
