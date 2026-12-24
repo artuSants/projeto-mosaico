@@ -1,4 +1,4 @@
-// Mosaico v0.1.0 — organizador modular de janelas para Windows.
+// Mosaico v0.2.0 — organizador modular de janelas para Windows.
 // Espacos modulares (slots) que voce move e redimensiona arrastando as bordas.
 // Arraste para dentro: janelas de outros programas (soltando sobre o Mosaico),
 // arquivos, imagens, textos e links. Janelas encaixadas continuam sendo as
@@ -25,7 +25,10 @@ namespace Mosaico
         [STAThread]
         private static void Main()
         {
-            Native.SetProcessDPIAware();
+            // DPI por monitor: sem isso, em monitor com escala (125% etc.) as
+            // coordenadas desalinham e a janela encaixada fica torta/quebrada.
+            try { Native.SetProcessDpiAwarenessContext(new IntPtr(-4)); }
+            catch { try { Native.SetProcessDPIAware(); } catch { } }
             // GitHub exige TLS 1.2+; o padrao antigo do .NET Framework pode falhar.
             try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; } catch { }
             Application.EnableVisualStyles();
@@ -45,7 +48,7 @@ namespace Mosaico
         public static readonly Color Accent2 = Color.FromArgb(76, 194, 255);  // ciano
         public static readonly Color Text = Color.FromArgb(232, 238, 245);
         public static readonly Color Muted = Color.FromArgb(148, 163, 180);
-        public static readonly Font TitleFont = new Font("Segoe UI Semibold", 10f);
+        public static readonly Font TitleFont = new Font("Segoe UI Semibold", 9f);
         public static readonly Font BodyFont = new Font("Segoe UI", 9.5f);
         public static readonly Font SmallFont = new Font("Segoe UI", 8.5f);
         public static readonly Font HintFont = new Font("Segoe UI", 10f, FontStyle.Italic);
@@ -65,7 +68,7 @@ namespace Mosaico
 
     internal static class AppInfo
     {
-        public const string Version = "0.1.0";
+        public const string Version = "0.2.0";
         public const string Repo = "artuSants/projeto-mosaico";
     }
 
@@ -90,6 +93,19 @@ namespace Mosaico
         public static readonly IntPtr HWND_TOP = IntPtr.Zero;
 
         [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+        [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmGetWindowAttribute(IntPtr hWnd, int attr, out RECT rect, int size);
+
+        // Retangulo VISIVEL da janela, sem a borda invisivel de sombra/resize
+        // que o GetWindowRect inclui. E ele que tem que preencher o espaco.
+        public static Rectangle FrameBoundsOf(IntPtr hWnd)
+        {
+            RECT r;
+            if (DwmGetWindowAttribute(hWnd, 9, out r, Marshal.SizeOf(typeof(RECT))) == 0)
+                return Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom);
+            return RectOf(hWnd);
+        }
         [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
         [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
         [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);
@@ -161,7 +177,7 @@ namespace Mosaico
     // Um espaco modular do canvas.
     internal class SlotControl : Panel
     {
-        public const int HeaderH = 36;
+        public const int HeaderH = 24;
         private const int Edge = 8;
         private const int MinW = 220;
         private const int MinH = 150;
@@ -173,6 +189,7 @@ namespace Mosaico
         public Rectangle OriginalRect = Rectangle.Empty;
         public IntPtr OriginalOwner = IntPtr.Zero;
         public bool Selected = false;
+        public bool DropHover = false;
 
         private Image cachedImage;
         private Icon fileIcon;
@@ -188,6 +205,9 @@ namespace Mosaico
         public SlotControl()
         {
             DoubleBuffered = true;
+            ResizeRedraw = true;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
+                | ControlStyles.UserPaint, true);
             AllowDrop = true;
             BackColor = Theme.CanvasBg;
             MinimumSize = new Size(MinW, MinH);
@@ -195,7 +215,7 @@ namespace Mosaico
 
         public Rectangle BodyRect
         {
-            get { return new Rectangle(6, HeaderH + 4, Math.Max(10, Width - 12), Math.Max(10, Height - HeaderH - 10)); }
+            get { return new Rectangle(2, HeaderH + 2, Math.Max(10, Width - 4), Math.Max(10, Height - HeaderH - 4)); }
         }
 
         public bool HasAction
@@ -271,12 +291,12 @@ namespace Mosaico
             g.SmoothingMode = SmoothingMode.AntiAlias;
             Rectangle full = new Rectangle(0, 0, Width - 1, Height - 1);
 
-            using (GraphicsPath path = Theme.Rounded(full, 10))
+            using (GraphicsPath path = Theme.Rounded(full, 6))
             using (SolidBrush bg = new SolidBrush(Theme.SlotBg))
                 g.FillPath(bg, path);
 
             // cabecalho
-            using (GraphicsPath hp = Theme.Rounded(new Rectangle(0, 0, Width - 1, HeaderH + 10), 10))
+            using (GraphicsPath hp = Theme.Rounded(new Rectangle(0, 0, Width - 1, HeaderH + 6), 6))
             using (SolidBrush hb = new SolidBrush(Theme.SlotHeader))
             {
                 g.SetClip(new Rectangle(0, 0, Width, HeaderH));
@@ -291,7 +311,7 @@ namespace Mosaico
             using (SolidBrush accent = new SolidBrush(Kind == SlotKind.Blank ? Theme.Muted : Theme.Accent))
                 g.DrawString(KindLabel, Theme.SmallFont, accent, 12, (HeaderH - labelSize.Height) / 2);
             int titleX = 12 + (int)labelSize.Width + 10;
-            int buttonsW = HasAction ? 68 : 34;
+            int buttonsW = HasAction ? 52 : 26;
             Rectangle titleRect = new Rectangle(titleX, 0, Math.Max(10, Width - titleX - buttonsW - 4), HeaderH);
             using (SolidBrush tb = new SolidBrush(Theme.Text))
             using (StringFormat sf = new StringFormat())
@@ -309,13 +329,14 @@ namespace Mosaico
 
             DrawBody(g);
 
-            using (GraphicsPath path = Theme.Rounded(full, 10))
-            using (Pen border = new Pen(Selected ? Theme.Accent : Theme.Border, Selected ? 2f : 1f))
+            using (GraphicsPath path = Theme.Rounded(full, 6))
+            using (Pen border = new Pen(DropHover ? Theme.Accent2 : Selected ? Theme.Accent : Theme.Border,
+                Selected || DropHover ? 2f : 1f))
                 g.DrawPath(border, path);
         }
 
-        private Rectangle CloseRect { get { return new Rectangle(Width - 34, 0, 34, HeaderH); } }
-        private Rectangle ActionRect { get { return new Rectangle(Width - 68, 0, 34, HeaderH); } }
+        private Rectangle CloseRect { get { return new Rectangle(Width - 26, 0, 26, HeaderH); } }
+        private Rectangle ActionRect { get { return new Rectangle(Width - 52, 0, 26, HeaderH); } }
 
         private void DrawHeaderButton(Graphics g, Rectangle r, string glyph, Color color)
         {
@@ -505,13 +526,15 @@ namespace Mosaico
         protected override void OnDragEnter(DragEventArgs e)
         {
             e.Effect = HasUsableData(e.Data) ? DragDropEffects.Copy : DragDropEffects.None;
-            if (e.Effect != DragDropEffects.None) { Selected = true; Invalidate(); }
+            if (e.Effect != DragDropEffects.None) { DropHover = true; Invalidate(); }
         }
 
-        protected override void OnDragLeave(EventArgs e) { Invalidate(); }
+        protected override void OnDragLeave(EventArgs e) { DropHover = false; Invalidate(); }
 
         protected override void OnDragDrop(DragEventArgs e)
         {
+            DropHover = false;
+            Invalidate();
             if (DroppedData != null) DroppedData(this, e.Data);
         }
 
@@ -766,10 +789,25 @@ namespace Mosaico
         }
     }
 
+    internal class CanvasPanel : Panel
+    {
+        public CanvasPanel()
+        {
+            DoubleBuffered = true;
+            ResizeRedraw = true;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
+                | ControlStyles.UserPaint, true);
+        }
+    }
+
     internal class MainForm : Form
     {
         private const string Version = AppInfo.Version;
         private readonly Panel canvas;
+        private readonly Panel toolbar;
+        private bool firstRun;
+        private bool fullscreen;
+        private FormWindowState stateBeforeFullscreen;
         private readonly Label status;
         private readonly Button captureButton;
         private readonly List<SlotControl> slots = new List<SlotControl>();
@@ -800,25 +838,26 @@ namespace Mosaico
             MinimumSize = new Size(760, 520);
             Size = new Size(1280, 800);
             StartPosition = FormStartPosition.CenterScreen;
+            WindowState = FormWindowState.Maximized; // aproveitar o monitor todo
             KeyPreview = true;
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
             // barra superior
-            Panel toolbar = new Panel();
+            toolbar = new Panel();
             toolbar.Dock = DockStyle.Top;
-            toolbar.Height = 52;
+            toolbar.Height = 30;
             toolbar.BackColor = Theme.Bg;
             Controls.Add(toolbar);
 
             Label logo = new Label();
             logo.Text = "▦ MOSAICO";
-            logo.Font = new Font("Segoe UI Semibold", 13f);
+            logo.Font = new Font("Segoe UI Semibold", 10f);
             logo.ForeColor = Theme.Accent;
             logo.AutoSize = true;
-            logo.Location = new Point(14, 13);
+            logo.Location = new Point(10, 6);
             toolbar.Controls.Add(logo);
 
-            int x = 150;
+            int x = 112;
             x = AddToolbarButton(toolbar, x, "+ Espaço", delegate { AddSlotAtCascade(); });
             x = AddToolbarButton(toolbar, x, "🪟 Janelas abertas ▾", delegate(object s, EventArgs e)
             {
@@ -853,16 +892,16 @@ namespace Mosaico
             // barra de status / dicas
             status = new Label();
             status.Dock = DockStyle.Bottom;
-            status.Height = 28;
+            status.Height = 20;
             status.BackColor = Theme.Bg;
             status.ForeColor = Theme.Muted;
             status.Font = Theme.SmallFont;
             status.TextAlign = ContentAlignment.MiddleLeft;
-            status.Padding = new Padding(12, 0, 0, 0);
+            status.Padding = new Padding(8, 0, 0, 0);
             Controls.Add(status);
 
             // canvas modular
-            canvas = new Panel();
+            canvas = new CanvasPanel();
             canvas.Dock = DockStyle.Fill;
             canvas.BackColor = Theme.CanvasBg;
             canvas.AutoScroll = true;
@@ -891,10 +930,11 @@ namespace Mosaico
             toolbar.BringToFront();
             status.BringToFront();
 
-            if (!LoadLayout())
+            firstRun = !LoadLayout();
+            if (firstRun)
             {
-                AddSlot(new Rectangle(16, 16, 560, 420));
-                AddSlot(new Rectangle(592, 16, 560, 420));
+                AddSlot(new Rectangle(4, 4, 560, 420));
+                AddSlot(new Rectangle(568, 4, 560, 420));
                 SetStatus("Arraste a janela de um programa pra cá e solte — ou use Janelas abertas. Duplo clique no fundo cria um espaço novo.");
             }
 
@@ -921,6 +961,8 @@ namespace Mosaico
             KeyDown += OnKeyDown;
             Shown += delegate
             {
+                if (firstRun) ApplyGridLayout(2);
+                SyncAllDocked();
                 // Ao abrir: verifica em segundo plano e so pergunta se houver versao nova.
                 UpdateChecker.Check(this, status, false, PrepareForUpdate);
             };
@@ -937,16 +979,17 @@ namespace Mosaico
             button = new Button();
             button.Text = text;
             button.FlatStyle = FlatStyle.Flat;
-            button.BackColor = Theme.SlotHeader;
+            button.BackColor = Theme.Bg;
             button.ForeColor = Theme.Text;
             button.Font = Theme.BodyFont;
-            button.FlatAppearance.BorderColor = Theme.Border;
-            button.FlatAppearance.MouseOverBackColor = Theme.Border;
-            int w = Math.Max(96, TextRenderer.MeasureText(text.Length > 0 ? text : "● Capturar ao soltar", Theme.BodyFont).Width + 28);
-            button.SetBounds(x, 10, w, 32);
+            button.FlatAppearance.BorderSize = 0;
+            button.FlatAppearance.MouseOverBackColor = Theme.SlotHeader;
+            button.FlatAppearance.MouseDownBackColor = Theme.Border;
+            int w = TextRenderer.MeasureText(text.Length > 0 ? text : "● Capturar ao soltar", Theme.BodyFont).Width + 18;
+            button.SetBounds(x, 3, w, 24);
             button.Click += onClick;
             toolbar.Controls.Add(button);
-            return x + w + 8;
+            return x + w + 2;
         }
 
         private void RefreshCaptureButton()
@@ -959,12 +1002,12 @@ namespace Mosaico
 
         private void PaintCanvasGrid(object sender, PaintEventArgs e)
         {
-            int ox = canvas.AutoScrollPosition.X % 24;
-            int oy = canvas.AutoScrollPosition.Y % 24;
-            using (SolidBrush dot = new SolidBrush(Theme.Border))
+            int ox = canvas.AutoScrollPosition.X % 32;
+            int oy = canvas.AutoScrollPosition.Y % 32;
+            using (SolidBrush dot = new SolidBrush(Color.FromArgb(34, 42, 53)))
             {
-                for (int gx = ox; gx < canvas.ClientSize.Width; gx += 24)
-                    for (int gy = oy; gy < canvas.ClientSize.Height; gy += 24)
+                for (int gx = ox; gx < canvas.ClientSize.Width; gx += 32)
+                    for (int gy = oy; gy < canvas.ClientSize.Height; gy += 32)
                         e.Graphics.FillRectangle(dot, gx, gy, 2, 2);
             }
         }
@@ -984,6 +1027,29 @@ namespace Mosaico
             else if (e.Control && e.KeyCode == Keys.S) { SaveLayout(); SetStatus("Layout salvo."); e.Handled = true; }
             else if (e.KeyCode == Keys.Delete && selected != null) { RemoveSlot(selected); e.Handled = true; }
             else if (e.KeyCode == Keys.F2 && selected != null) { RenameSlot(selected); e.Handled = true; }
+            else if (e.KeyCode == Keys.F11) { ToggleFullscreen(); e.Handled = true; }
+            else if (e.KeyCode == Keys.Escape && fullscreen) { ToggleFullscreen(); e.Handled = true; }
+        }
+
+        private void ToggleFullscreen()
+        {
+            fullscreen = !fullscreen;
+            if (fullscreen)
+            {
+                stateBeforeFullscreen = WindowState;
+                toolbar.Visible = false;
+                status.Visible = false;
+                FormBorderStyle = FormBorderStyle.None;
+                WindowState = FormWindowState.Maximized;
+            }
+            else
+            {
+                FormBorderStyle = FormBorderStyle.Sizable;
+                toolbar.Visible = true;
+                status.Visible = true;
+                WindowState = stateBeforeFullscreen;
+            }
+            SyncAllDocked();
         }
 
         // ---------- espacos ----------
@@ -1015,10 +1081,10 @@ namespace Mosaico
 
         private void AddSlotAtCascade()
         {
-            int offset = (slots.Count % 6) * 36;
-            int w = Math.Max(360, Math.Min(560, canvas.ClientSize.Width / 2 - 24));
-            int h = Math.Max(260, Math.Min(420, canvas.ClientSize.Height - 32));
-            AddSlot(new Rectangle(16 + offset, 16 + offset, w, h));
+            int offset = (slots.Count % 6) * 28;
+            int w = Math.Max(360, canvas.ClientSize.Width / 2 - 6);
+            int h = Math.Max(260, canvas.ClientSize.Height - 8);
+            AddSlot(new Rectangle(4 + offset, 4 + offset, w, h));
             SaveLayout();
             SetStatus("Espaço novo criado. Arraste algo pra dentro dele, ou mova/redimensione pelas bordas.");
         }
@@ -1050,8 +1116,8 @@ namespace Mosaico
             int maxX = 0, maxY = 0;
             foreach (SlotControl s in slots)
             {
-                maxX = Math.Max(maxX, s.Right + 16);
-                maxY = Math.Max(maxY, s.Bottom + 16);
+                maxX = Math.Max(maxX, s.Right + 4);
+                maxY = Math.Max(maxY, s.Bottom + 4);
             }
             canvas.AutoScrollMinSize = new Size(maxX, maxY);
         }
@@ -1234,9 +1300,9 @@ namespace Mosaico
             max.Click += delegate
             {
                 if (selected == null) { SetStatus("Selecione um espaço primeiro."); return; }
-                selected.Bounds = new Rectangle(12, 12,
-                    Math.Max(300, canvas.ClientSize.Width - 24),
-                    Math.Max(200, canvas.ClientSize.Height - 24));
+                selected.Bounds = new Rectangle(4, 4,
+                    Math.Max(300, canvas.ClientSize.Width - 8),
+                    Math.Max(200, canvas.ClientSize.Height - 8));
                 PositionDocked(selected);
                 UpdateScrollArea();
                 SaveLayout();
@@ -1257,7 +1323,7 @@ namespace Mosaico
             if (cols == -2) { while (slots.Count < 4) AddSlot(new Rectangle(16, 16, 420, 300)); cols = 2; }
             if (slots.Count == 0) { SetStatus("Crie um espaço primeiro."); return; }
             int rows = (int)Math.Ceiling((double)slots.Count / cols);
-            int gap = 12;
+            int gap = 4;
             int w = (canvas.ClientSize.Width - gap * (cols + 1)) / cols;
             int h = (canvas.ClientSize.Height - gap * (rows + 1)) / rows;
             for (int i = 0; i < slots.Count; i++)
@@ -1341,15 +1407,47 @@ namespace Mosaico
             SaveLayout();
         }
 
+        private bool syncingDocked;
+
         private void PositionDocked(SlotControl slot)
+        {
+            if (syncingDocked) return;
+            syncingDocked = true;
+            try { PositionDockedCore(slot, true); }
+            finally { syncingDocked = false; }
+        }
+
+        private void PositionDockedCore(SlotControl slot, bool growSlot)
         {
             if (slot.Docked == IntPtr.Zero || !Native.IsWindow(slot.Docked)) return;
             if (WindowState == FormWindowState.Minimized) return;
             Rectangle body = slot.BodyRect;
             Point screen = slot.PointToScreen(body.Location);
-            Native.SetWindowPos(slot.Docked, Native.HWND_TOP, screen.X, screen.Y,
-                body.Width, body.Height,
+            // Compensa a borda invisivel: quem preenche o espaco e o retangulo
+            // visivel da janela, nao o retangulo bruto do Windows.
+            Rectangle rect = Native.RectOf(slot.Docked);
+            Rectangle frame = Native.FrameBoundsOf(slot.Docked);
+            int dx = frame.X - rect.X;
+            int dy = frame.Y - rect.Y;
+            int extraW = rect.Width - frame.Width;
+            int extraH = rect.Height - frame.Height;
+            Native.SetWindowPos(slot.Docked, Native.HWND_TOP,
+                screen.X - dx, screen.Y - dy,
+                body.Width + extraW, body.Height + extraH,
                 Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER);
+            if (!growSlot) return;
+            // App com tamanho minimo maior que o espaco: o espaco cresce ate
+            // caber, em vez de a janela vazar quebrada pra fora.
+            Rectangle actual = Native.FrameBoundsOf(slot.Docked);
+            int growW = actual.Width - body.Width;
+            int growH = actual.Height - body.Height;
+            if (growW > 2 || growH > 2)
+            {
+                if (growW > 2) slot.Width += growW;
+                if (growH > 2) slot.Height += growH;
+                UpdateScrollArea();
+                PositionDockedCore(slot, false);
+            }
         }
 
         private void SyncAllDocked()
@@ -1525,6 +1623,7 @@ namespace Mosaico
                             && w >= 760 && h >= 520)
                         {
                             StartPosition = FormStartPosition.Manual;
+                            WindowState = FormWindowState.Normal;
                             Bounds = new Rectangle(x, y, w, h);
                         }
                         captureOnDrop = parts[5] != "0";
