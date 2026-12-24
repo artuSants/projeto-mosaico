@@ -1,4 +1,4 @@
-// Mosaico v0.6.0 — organizador modular de janelas para Windows.
+// Mosaico v0.6.1 — organizador modular de janelas para Windows.
 // Espacos modulares (slots) que voce move e redimensiona arrastando as bordas.
 // Arraste para dentro: janelas de outros programas (soltando sobre o Mosaico),
 // arquivos, imagens, textos e links. Janelas encaixadas continuam sendo as
@@ -61,17 +61,17 @@ namespace Mosaico
     {
         public static readonly ToolStripRenderer MenuRenderer =
             new ToolStripProfessionalRenderer(new DarkMenuColorTable());
-        // Paleta do Artur: #A7C4FC #ADB7C9 #6F7C96 #364563 #111D33
-        public static readonly Color Bg = Color.FromArgb(13, 23, 40);
-        public static readonly Color CanvasBg = Color.FromArgb(17, 29, 51);    // #111D33
-        public static readonly Color SlotBg = Color.FromArgb(24, 38, 64);
-        public static readonly Color SlotHeader = Color.FromArgb(54, 69, 99);  // #364563
-        public static readonly Color Border = Color.FromArgb(70, 88, 120);
-        public static readonly Color Accent = Color.FromArgb(167, 196, 252);   // #A7C4FC
-        public static readonly Color Accent2 = Color.FromArgb(173, 183, 201);  // #ADB7C9
-        public static readonly Color Mid = Color.FromArgb(111, 124, 150);      // #6F7C96
-        public static readonly Color Text = Color.FromArgb(234, 240, 254);
-        public static readonly Color Muted = Color.FromArgb(173, 183, 201);    // #ADB7C9
+        // Tema escuro em cinza, 3 tons: fundo / superficie / borda.
+        public static readonly Color Bg = Color.FromArgb(16, 16, 16);         // fundo
+        public static readonly Color CanvasBg = Color.FromArgb(16, 16, 16);   // fundo
+        public static readonly Color SlotBg = Color.FromArgb(16, 16, 16);     // fundo
+        public static readonly Color SlotHeader = Color.FromArgb(30, 30, 30); // superficie
+        public static readonly Color Border = Color.FromArgb(52, 52, 52);     // borda suave
+        public static readonly Color Accent = Color.FromArgb(217, 217, 217);  // destaque claro
+        public static readonly Color Accent2 = Color.FromArgb(168, 168, 168);
+        public static readonly Color Mid = Color.FromArgb(52, 52, 52);
+        public static readonly Color Text = Color.FromArgb(240, 240, 240);
+        public static readonly Color Muted = Color.FromArgb(168, 168, 168);
         public static readonly Font TitleFont = new Font("Segoe UI Semibold", 9f);
         public static readonly Font BodyFont = new Font("Segoe UI", 9.5f);
         public static readonly Font SmallFont = new Font("Segoe UI", 8.5f);
@@ -92,7 +92,7 @@ namespace Mosaico
 
     internal static class AppInfo
     {
-        public const string Version = "0.6.0";
+        public const string Version = "0.6.1";
         public const string Repo = "artuSants/projeto-mosaico";
     }
 
@@ -366,9 +366,9 @@ namespace Mosaico
                         new Font("Segoe UI Semibold", 13f), Theme.Accent);
             }
 
-            using (GraphicsPath path = Theme.Rounded(full, 6))
+            using (GraphicsPath path = Theme.Rounded(full, 10))
             using (Pen border = new Pen(DropHover || Selected ? Theme.Accent : Theme.Border,
-                DropHover ? 3f : Selected ? 2f : 1f))
+                DropHover ? 2f : 1f))
                 g.DrawPath(border, path);
         }
 
@@ -1578,15 +1578,34 @@ namespace Mosaico
             return result;
         }
 
+        private static void StyleMenu(ContextMenuStrip menu)
+        {
+            menu.Renderer = Theme.MenuRenderer;
+            menu.ShowImageMargin = false;
+            menu.ShowCheckMargin = false;
+            menu.Padding = new Padding(4);
+            menu.Opening += delegate
+            {
+                foreach (ToolStripItem item in menu.Items)
+                    item.Padding = new Padding(10, 5, 14, 5);
+                // Cantos arredondados no menu expandido.
+                Rectangle r = new Rectangle(0, 0, menu.Width, menu.Height);
+                using (GraphicsPath path = Theme.Rounded(r, 10))
+                {
+                    Region old = menu.Region;
+                    menu.Region = new Region(path);
+                    if (old != null) old.Dispose();
+                }
+            };
+        }
+
         private void ShowWindowsMenu(Control anchor)
         {
             ContextMenuStrip menu = new ContextMenuStrip();
             menu.BackColor = Theme.SlotBg;
             menu.ForeColor = Theme.Text;
             menu.Font = Theme.BodyFont;
-            menu.Renderer = Theme.MenuRenderer;
-            menu.ShowImageMargin = false;
-            menu.ShowCheckMargin = false;
+            StyleMenu(menu);
             List<KeyValuePair<IntPtr, string>> windows = ListOpenWindows();
             if (windows.Count == 0)
             {
@@ -1612,9 +1631,7 @@ namespace Mosaico
             menu.BackColor = Theme.SlotBg;
             menu.ForeColor = Theme.Text;
             menu.Font = Theme.BodyFont;
-            menu.Renderer = Theme.MenuRenderer;
-            menu.ShowImageMargin = false;
-            menu.ShowCheckMargin = false;
+            StyleMenu(menu);
             ToolStripMenuItem free = new ToolStripMenuItem("Modo livre (sobrepor à vontade)");
             free.Click += delegate { SetFreeMode(); };
             menu.Items.Add(free);
