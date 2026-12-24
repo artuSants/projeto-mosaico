@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.1 — 2026-12-24
+
+- Nova paleta azul: #A7C4FC, #ADB7C9, #6F7C96, #364563 e #111D33.
+- Correção da borda esquerda/topo: arrastar por ela agora move aquela
+  borda de verdade (antes quem mexia era a borda oposta). No modo layout,
+  a divisória funciona agarrando pelos dois lados.
+- Correção do rastro/artefatos de borda ao arrastar e ao ajustar a
+  divisória: a repintura agora é síncrona a cada passo do arrasto.
+- Menus sem borda/margem branca: renderer escuro na paleta do app.
+
 ## 0.4.0 — 2026-12-24
 
 - Modo Layout de verdade: aplicar um layout (2/3 colunas, grade 2×2,
