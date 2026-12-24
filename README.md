@@ -38,6 +38,14 @@ só a posiciona sobre o espaço, faz ela acompanhar o layout e minimiza junto.
 Sem Electron, sem framework pesado: é WinForms nativo num único `.exe` de
 ~40 KB, sem polling — a captura usa o hook de eventos do próprio Windows.
 
+## Atualizações automáticas
+
+Ao abrir, o Mosaico consulta a release mais nova no GitHub e, se houver
+versão nova, pergunta se quer baixar. Confirmando, ele baixa o `Mosaico.exe`
+da release, se substitui e reabre já atualizado — salvando o layout e
+soltando as janelas encaixadas antes, pra reencaixar tudo ao voltar.
+O botão **🔄 Atualizações** verifica na hora, quando você quiser.
+
 ## Rodar / compilar
 
 Dê dois cliques em **`compilar-e-abrir.bat`** — ele compila com o `csc.exe`
@@ -46,5 +54,5 @@ que já vem no Windows 10/11 e abre o `Mosaico.exe`. Não precisa instalar nada.
 ## Versões
 
 Começa em **0.0.1** e evolui na faixa 0.x; **1.0.0** é o lançamento final.
-Histórico no [CHANGELOG.md](CHANGELOG.md). Releases são geradas pelo GitHub
-Actions ao subir uma tag `vX.Y.Z`.
+Histórico no [CHANGELOG.md](CHANGELOG.md). Releases são geradas automaticamente pelo GitHub Actions
+a cada versão nova que entra na `main`.
