@@ -1,13 +1,19 @@
 name: Release
 
+# Cada versao nova que entra na main vira release automaticamente,
+# com o Mosaico.exe compilado — e de la que o app baixa as atualizacoes.
 on:
   push:
-    tags:
-      - "v*"
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
   contents: write
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -15,16 +21,38 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Descobrir a versao no Program.cs
+        id: versao
+        shell: pwsh
+        run: |
+          $conteudo = Get-Content Program.cs -Raw
+          if ($conteudo -match 'Version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"') {
+            $versao = $Matches[1]
+          } else {
+            throw "Nao achei a versao no Program.cs"
+          }
+          echo "versao=$versao" >> $env:GITHUB_OUTPUT
+          gh release view "v$versao" *> $null
+          if ($LASTEXITCODE -eq 0) {
+            echo "existe=true" >> $env:GITHUB_OUTPUT
+            Write-Host "Release v$versao ja existe, nada a fazer."
+          } else {
+            echo "existe=false" >> $env:GITHUB_OUTPUT
+          }
+        env:
+          GH_TOKEN: ${{ github.token }}
+
       - name: Compilar Mosaico.exe
+        if: steps.versao.outputs.existe == 'false'
         shell: cmd
         run: |
           set "CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
           "%CSC%" /nologo /codepage:65001 /target:winexe /platform:anycpu /win32icon:app.ico /win32manifest:app.manifest /out:Mosaico.exe /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll Program.cs
 
       - name: Publicar release
-        if: startsWith(github.ref, 'refs/tags/')
+        if: steps.versao.outputs.existe == 'false'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create $env:GITHUB_REF_NAME Mosaico.exe --title "Mosaico $env:GITHUB_REF_NAME" --notes-file CHANGELOG.md
+          gh release create "v${{ steps.versao.outputs.versao }}" Mosaico.exe --title "Mosaico v${{ steps.versao.outputs.versao }}" --notes-file CHANGELOG.md
