@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.1 — 2026-12-24
+
+- Tema escuro em escala de cinza com 3 tons: fundo bem escuro, um tom
+  médio para superfícies/hover e um tom mais claro só para as bordas.
+- Menus expandidos com cantos arredondados e itens com respiro.
+- Bordas dos espaços mais finas/suaves e cantos mais arredondados.
+
 ## 0.6.0 — 2026-12-24
 
 - Sem scroll/tela infinita por enquanto: o canvas é a área visível da
